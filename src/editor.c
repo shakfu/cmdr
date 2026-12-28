@@ -43,6 +43,7 @@ typedef struct {
     int piped;   /* The current stage receives a value, so NAME is as's first argument. */
     int binding; /* The current stage is the built-in as. */
     int args;    /* Arguments seen in the current stage. */
+    int let;     /* The current stage is the built-in let, which passes nothing on. */
 } paint;
 
 static int paint_token(const cmdr_token *t, void *data)
@@ -55,7 +56,8 @@ static int paint_token(const cmdr_token *t, void *data)
     else if (kind == CMDR_TOKEN_REFERENCE || kind == CMDR_TOKEN_PARAM) memset(at, REFERENCE, n);
     else if (kind != CMDR_TOKEN_WORD) memset(at, PUNCTUATION, n);
     /* A stage after '|', or first in a block without parameters, is piped. */
-    if (kind == CMDR_TOKEN_PIPE || kind == CMDR_TOKEN_BLOCK_OPEN) p->piped = 1, p->binding = 0;
+    if (kind == CMDR_TOKEN_PIPE) p->piped = !p->let, p->binding = 0;
+    else if (kind == CMDR_TOKEN_BLOCK_OPEN) p->piped = 1, p->binding = 0;
     else if (kind == CMDR_TOKEN_SUB_OPEN) p->piped = 0, p->binding = 0; /* It receives no input. */
     else if (kind == CMDR_TOKEN_SUB_CLOSE || kind == CMDR_TOKEN_BLOCK_CLOSE) p->binding = 0;
     else if (kind == CMDR_TOKEN_PARAMS_OPEN) p->piped = 0;
@@ -66,13 +68,14 @@ static int paint_token(const cmdr_token *t, void *data)
             memset(at, BINDING, n);
         return 0;
     }
-    p->binding = 0, p->args = 0;
+    p->binding = 0, p->args = 0, p->let = 0;
     if (kind != CMDR_TOKEN_WORD || !t->plain) return 0;
     const cmdr_command *command = known(p->ed->repl, p->buf + t->start, n);
     if (command) {
         memset(at, command->value ? BINDING : COMMAND, n);
         /* The built-in, not a def that shadows it. */
         p->binding = n == 2 && !memcmp(p->buf + t->start, "as", 2) && !command->block;
+        p->let = n == 3 && !memcmp(p->buf + t->start, "let", 3) && !command->block;
     } else if (p->pos != t->end && !(n == 4 && !memcmp(p->buf + t->start, "[...", 4))) {
         /* A word still being typed is not marked unknown, nor the start of
          * linenoise's "[... N pasted lines ...]", which buf shows for a paste. */

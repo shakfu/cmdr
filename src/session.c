@@ -548,7 +548,8 @@ static definition *bind(cmdr_session *session, const cmdr_command *command, char
     node->commands[0] = (cmdr_command){.name = name, .usage = usage,
                                        .docstring = cmdr_strndup(doc, strlen(doc)),
                                        .block = command->block, .value = command->value,
-                                       .text = command->text, .args = command->args};
+                                       .text = command->text, .args = command->args,
+                                       .body = command->body};
     if (command->run) {
         node->commands[0].run = forward_command;
         node->commands[0].user = (void *)(command->run == forward_command ? command->user
@@ -878,9 +879,14 @@ static int blank_or_comment(const char *line)
 
 int cmdr_join(char **pipeline, size_t *used, const char *line, size_t n)
 {
-    if (*used && blank_or_comment(line)) return 1;
     /* A newline separates joined lines, so they cannot run together. */
     int gap = *used && (*pipeline)[*used - 1] != '\n';
+    if (*used && blank_or_comment(line)) { /* Its newline keeps later lines' numbers. */
+        *pipeline = cmdr_realloc(*pipeline, *used + 3, 1);
+        strcpy(*pipeline + *used, gap ? "\n\n" : "\n");
+        *used += (size_t)gap + 1;
+        return 1;
+    }
     *pipeline = cmdr_realloc(*pipeline, *used + gap + n + 1, 1);
     if (gap) (*pipeline)[(*used)++] = '\n';
     memcpy(*pipeline + *used, line, n);
@@ -955,6 +961,7 @@ static int run_script(cmdr_session *session, FILE *in, const char *path, char **
             /* Text cannot hold NUL, and parsing would stop there silently. */
             if (memchr(line, '\0', (size_t)n)) {
                 status = cmdr_error(error, "%s:%lu: NUL byte", path, number);
+                cmdr_place_failure(path, number, 0);
                 break;
             }
             if (cmdr_join(&pipeline, &used, line, (size_t)n)) continue;
@@ -969,11 +976,17 @@ static int run_script(cmdr_session *session, FILE *in, const char *path, char **
         if (!status && session->out && cmdr_print(&value, session->out))
             status = cmdr_error(&inner, "output failed");
         cmdr_free(&value);
-        if (status) cmdr_error(error, "%s:%lu: %s", path, first, inner ? inner : "command failed");
+        if (status) {
+            cmdr_error(error, "%s:%lu: %s", path, first, inner ? inner : "command failed");
+            cmdr_place_failure(path, first, 1);
+        }
         free(inner);
         if (status || n < 0) break;
     }
-    if (!status && ferror(in)) status = cmdr_error(error, "%s: %s", path, strerror(errno));
+    if (!status && ferror(in)) {
+        status = cmdr_error(error, "%s: %s", path, strerror(errno));
+        cmdr_place_failure(path, number + 1, 0);
+    }
     free(line);
     free(pipeline);
     return status;

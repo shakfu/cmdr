@@ -1,7 +1,8 @@
 # Agent workflows: run coding agents on a target, as one prompt or a chain
 # of steps. `import agent` binds these definitions as agent.NAME; see ../README.md.
-# Needs the env, fs, json, lists, os, proc, re, time, and utf8 extensions.
+# Needs the dict, env, fs, json, lists, os, proc, re, time, and utf8 extensions.
 
+import dict
 import env
 import fs
 import json
@@ -21,18 +22,18 @@ def agent-timeout { () env.or CMDR_AGENT_TIMEOUT 1800 } "Seconds an agent may ru
 # final text. An empty MODEL selects the agent's default; MODE is read or write.
 # Each can run in its agent's own sandbox, so agents without one are not here.
 # claude's needs CMDR_AGENT_SANDBOX=1.
-def opt { (f v) or $v { (x) list $f $(nonempty $x) } $(list) } "Return FLAG VALUE as a list, or an empty list if VALUE is empty"
-def by-mode { (mode r w) or { () equals $mode read | $r } $w } "Return R for read mode, else W"
-def agent-out { (res) nth $res 1 | with { (s) nth $res 3 | lines | tail 20 | unlines | with { (e) check $s { equals 0 } $(format "failed with status {}:\n{}" $s $e) } } | $res | nth 2 } "Return stdout of a run-with result, or fail with its stderr"
+def opt { (f v) if $v { nonempty } { (x) list $f $x } else { (_) list } } "Return FLAG VALUE as a list, or an empty list if VALUE is empty"
+def by-mode { (mode r w) if { () equals $mode read } { () $r } else { () $w } } "Return R for read mode, else W"
+def agent-out { (res) nth $res 1 | let s | check $s { equals 0 } $(format "failed with status {}:\n{}" $s $(nth $res 3 | lines | tail 20 | unlines)) | $res | nth 2 } "Return stdout of a run-with result, or fail with its stderr"
 def run-outputs { () env.or CMDR_AGENT_RUN_ID "" | if { equals "" } { (_) list } else { (id) list out $(run-file $id out) err $(run-file $id err) } } "run-with options that keep a detached run's step output in its directory"
-def launch { (args d) agent-timeout | with { (t) run-outputs | push dir $d timeout $t | run-with $args } | agent-out } "Run ARGS in DIR with the agent timeout"
+def launch { (args d) run-outputs | push dir $d timeout $(agent-timeout) | run-with $args | agent-out } "Run ARGS in DIR with the agent timeout"
 text '{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"failIfUnavailable":true}}' | as claude-sandbox "Settings for claude: Bash may write only in DIR, and never retries unsandboxed"
-def sandbox-probe { () list bwrap --unshare-net --ro-bind / / --dev /dev true | with { (p) or { () os.sysname | equals Linux | $p } $(list) } } "An argv that fails where claude's sandbox cannot run commands; empty off Linux"
-def check-sandbox { (args) list 0 "" "" | with { (ok) list | with { (o) or $args { (a) run-with $o $(nonempty $a) } $ok } } | with { (r) nth $r 3 | trim | with { (e) nth $r 1 | check { equals 0 } $(concat "sandbox unavailable: " $e) } } } "Fail with ARGS's stderr unless it exits 0; pass if ARGS is empty"
+def sandbox-probe { () os.sysname | if { equals Linux } { (_) list bwrap --unshare-net --ro-bind / / --dev /dev true } else { (_) list } } "An argv that fails where claude's sandbox cannot run commands; empty off Linux"
+def check-sandbox { (args) if $args { nonempty } { (a) run-with $(list) $a | let r | nth $r 1 | check { equals 0 } $(concat "sandbox unavailable: " $(nth $r 3 | trim)) } else { (_) text 0 } } "Fail with ARGS's stderr unless it exits 0; pass if ARGS is empty"
 def claude-settings { () env.or CMDR_AGENT_SANDBOX 0 | if { equals 1 } { (_) sandbox-probe | check-sandbox | with { (_) list --settings $claude-sandbox } } else { (_) list } } "--settings for claude's sandbox if CMDR_AGENT_SANDBOX is 1, once it is checked to run; else an empty list"
-def claude-write-mode { () env.or CMDR_AGENT_CLAUDE_WRITE_MODE auto | with { (m) list auto acceptEdits | check { any { equals $m } } "CMDR_AGENT_CLAUDE_WRITE_MODE must be auto or acceptEdits" | $m } } "claude's permission mode for write steps"
-def claude-result { (out) lines $out | keep { nonempty } | keep { (l) json.text $l type | equals result } | check { nonempty } "no result event" | last | with { (e) if { () json.get $e is_error | equals true } { () try { () json.text $e result } { (_) json.text $e subtype } | with { (m) check "" { nonempty } $m } } else { () json.text $e result } } } "The final text in claude's stream-json OUT, or fail with its error"
-def agent-claude { (p d m mode) claude-settings | with { (sf) opt --model $m | with { (mf) list claude -p --output-format stream-json --verbose $mf --permission-mode $(by-mode $mode plan $(claude-write-mode)) --permission-prompts none --safe-mode $sf $p | launch $d | claude-result } } } "Run claude -p, in its sandbox if CMDR_AGENT_SANDBOX is 1, without user CLAUDE.md; stream-json, so a detached run's output shows its progress"
+def claude-write-mode { () env.or CMDR_AGENT_CLAUDE_WRITE_MODE auto | check { matches '^(auto|acceptEdits)$' } "CMDR_AGENT_CLAUDE_WRITE_MODE must be auto or acceptEdits" } "claude's permission mode for write steps"
+def claude-result { (out) lines $out | keep { nonempty } | keep { (l) json.text $l type | equals result } | check { nonempty } "no result event" | last | let e | if $e { json.get is_error | equals true } { (_) try { () json.text $e result } { (_) json.text $e subtype } | fail } else { json.text result } } "The final text in claude's stream-json OUT, or fail with its error"
+def agent-claude { (p d m mode) list claude -p --output-format stream-json --verbose $(opt --model $m) --permission-mode $(by-mode $mode plan $(claude-write-mode)) --permission-prompts none --safe-mode $(claude-settings) $p | launch $d | claude-result } "Run claude -p, in its sandbox if CMDR_AGENT_SANDBOX is 1, without user CLAUDE.md; stream-json, so a detached run's output shows its progress"
 def agent-codex { (p d m mode) list codex exec $(opt -m $m) -s $(by-mode $mode read-only workspace-write) $p | launch $d } "Run codex exec"
 def agent-cursor { (p d m mode) list cursor-agent -p --output-format text --sandbox enabled $(opt --model $m) $(by-mode $mode --mode=plan --force) $p | launch $d } "Run cursor-agent -p"
 def llama-url { () env.or CMDR_AGENT_LLAMA_URL http://127.0.0.1:8080 } "Base URL of llama-server"
@@ -40,49 +41,44 @@ def llama-max { () env.or CMDR_AGENT_LLAMA_MAX_BYTES 200000 } "Largest project t
 def git-in { (d args) list dir $d | run-with git -c core.fsmonitor=false -c core.hooksPath=/dev/null $args | agent-out } "Run git ARGS in DIR without its fsmonitor or hooks; return stdout"
 def edit-prefixes { (p) split $p / | lists.accumulate { (a c) path-join $a $c } } "a, a/b, a/b/c for a/b/c"
 def tracked { (d) git-in $d $(list ls-files) | lines | keep { (f) edit-prefixes $f | all { (x) path-join $d $x | not { fs.is-link } } | $d | path-join $f | fs.is-file } } "Tracked files in DIR that are regular files on disk, not through a link"
-def llama-file { (d f) format "### {}\n```\n{}\n```" $f $(path-join $d $f | try { read } "(unreadable)" | with { (x) try { () json.str $x | $x } "(not UTF-8)" }) }
-def llama-context { (d) tracked $d | each { (f) llama-file $d $f } | join "\n\n" | with { (c) llama-max | with { (n) check $c { length | le $n } "project exceeds CMDR_AGENT_LLAMA_MAX_BYTES" | $c } } } "Every tracked file in DIR, under a heading"
+def llama-file { (d f) format "### {}\n```\n{}\n```" $f $(path-join $d $f | try { read } "(unreadable)" | or { utf8.valid } "(not UTF-8)") }
+def llama-context { (d) tracked $d | each { (f) llama-file $d $f } | join "\n\n" | let c | length $c | check { le $(llama-max) } "project exceeds CMDR_AGENT_LLAMA_MAX_BYTES" | $c } "Every tracked file in DIR, under a heading"
 text "\n\nGive each change as an edit block: the file path alone on a line, then\n<<<<<<< SEARCH\nlines copied exactly from the file\n=======\nthe lines that replace them\n>>>>>>> REPLACE\nSEARCH must match exactly one place in the file. An empty SEARCH creates a new file." | as llama-format
 def llama-rule { (mode) text "\n\nYou cannot run commands. Do not claim results you have not seen." | concat $(by-mode $mode "" $llama-format) }
-def llama-run { (args x) agent-timeout | with { (t) list stdin $x timeout $t | run-with $args } | agent-out } "Run ARGS with stdin X; return stdout"
-def llama-body { (q m) json.strings role user content $q | json.array | with { (ms) json.object messages $ms } | with { (b) or { () nonempty $m | json.str | with { (s) json.set $b model $s } } $b } } "The chat request for Q, with MODEL M unless it is empty"
-def llama-chat { (q m) llama-body $q $m | with { (body) llama-url | concat /v1/chat/completions | with { (u) list curl -sS --fail-with-body -H "content-type: application/json" --data-binary @- $u | llama-run $body } } | json.text choices 0 message content } "Send Q to llama-server; return the reply"
+def llama-run { (args x) list stdin $x timeout $(agent-timeout) | run-with $args | agent-out } "Run ARGS with stdin X; return stdout"
+def llama-body { (q m) json.object messages $(json.strings role user content $q | json.array) | if { (_) nonempty $m } { json.set model $(json.str $m) } else { (b) $b } } "The chat request for Q, with MODEL M unless it is empty"
+def llama-chat { (q m) list curl -sS --fail-with-body -H "content-type: application/json" --data-binary @- $(concat $(llama-url) /v1/chat/completions) | llama-run $(llama-body $q $m) | json.text choices 0 message content } "Send Q to llama-server; return the reply"
 
 # Edit blocks: PATH, then SEARCH lines that must occur once in PATH, then their
 # replacement. Blocks apply to a staging copy; DIR changes only if all apply.
 text '^$|^/|/$|//|(^|/)[.][.]?(/|$)|(^|/)[.]git(/|$)|(^|/)[.][^/]*[^ -~]' | as edit-unsafe "Paths an edit may not name, matched in lower case; HFS+ ignores some non-ASCII, so a dot component may have none"
 def edit-path-of { (c) split $c "<<<<<<< SEARCH\n" | first | lines | keep { not { starts-with "```" } } | keep { (l) trim $l | nonempty } | last | re.replace '^ *#+ +|[`*]' "" | trim | check { matches '^[^ ]+$' } "a file path" } "The path on the last line before C's SEARCH marker"
-def edit-blocks { (r) split $r ">>>>>>> REPLACE" | with { (xs) head $xs $(count $xs | sub 1) } | map replace "<<<<<<< SEARCH\n=======\n" "<<<<<<< SEARCH\n\n=======\n" | fold $(list) { (acc c) or { () last $acc | edit-path-of } $(text "") | concat "\n" $c | with { (fixed) try { () edit-path-of $c | $c } $fixed } | with { (x) push $acc $x } } } "Each edit block in R, without its REPLACE marker; one without a path gets the previous block's"
-def edit-infer { (d o) nonempty $o | $o | with { (x) format "\n{}\n" $x } | with { (o1) tracked $d | keep { (f) path-join $d $f | try { read } "" | with { (x) concat "\n" $x } | contains $o1 } } | with { (fs) count $fs | check { equals 1 } "one file" | $fs | first } } "The one tracked file in DIR holding the SEARCH lines O"
-def edit-parse { (d c) split $c "<<<<<<< SEARCH\n" | with { (ps) count $ps | check { equals 2 } "one SEARCH" | $ps | nth 2 | split "\n=======\n" | with { (on) count $on | check { equals 2 } "one divider" | $on | with { (x) nth $x 1 | with { (o) nth $x 2 | with { (n) try { () edit-path-of $c } "" | with { (p0) try { () equals $p0 "" | $d | edit-infer $o } $p0 } | with { (p) text "no file path before SEARCH, and its lines are not in exactly one tracked file" | with { (m) or { () equals $p "" | $m } "" } | with { (r) list $p $o $n $r } } } } } } } } "PATH SEARCH REPLACE and why the block cannot apply; a missing PATH is the one tracked file holding SEARCH"
+def edit-blocks { (r) split $r ">>>>>>> REPLACE" | let xs | head $xs $(count $xs | sub 1) | map replace "<<<<<<< SEARCH\n=======\n" "<<<<<<< SEARCH\n\n=======\n" | fold $(list) { (acc c) try { () edit-path-of $c | $c } { (_) or { () last $acc | edit-path-of } "" | concat "\n" $c } | let x | $acc | push $x } } "Each edit block in R, without its REPLACE marker; one without a path gets the previous block's"
+def edit-infer { (d o) format "\n{}\n" $(nonempty $o) | let o1 | $d | tracked | keep { (f) concat "\n" $(path-join $d $f | try { read } "") | contains $o1 } | let fs | count $fs | check { equals 1 } "one file" | $fs | first } "The one tracked file in DIR holding the SEARCH lines O"
+def edit-parse { (d c) split $c "<<<<<<< SEARCH\n" | let ps | count $ps | check { equals 2 } "one SEARCH" | $ps | nth 2 | split "\n=======\n" | let on | count $on | check { equals 2 } "one divider" | $on | nth 1 | let o | $c | try { edit-path-of } "" | or { nonempty } { (_) try { () edit-infer $d $o } "" } | let p | if $p { nonempty } { (_) text "" } else { (_) text "no file path before SEARCH, and its lines are not in exactly one tracked file" } | let why | $p | list $o $(nth $on 2) $why } "PATH SEARCH REPLACE and why the block cannot apply; a missing PATH is the one tracked file holding SEARCH"
 def edit-link { (d x) path-join $d $x | check { not { fs.is-link } } "a symbolic link" } "Fail if X in DIR is a symbolic link"
 def edit-special { (d p) path-join $d $p | check { not { fs.exists | not { fs.is-file } } } "not a regular file" } "Fail if P in DIR exists and is not a regular file"
-def edit-safe { (d p) edit-unsafe | with { (re) lower $p | check { not { matches $re } } "unsafe path" } | $p | edit-prefixes | each { (x) edit-link $d $x } | with { (_) edit-special $d $p } } "Fail unless P is relative, inside DIR, outside .git in any case, free of symbolic links, and not a special file"
-def edit-source { (d stage p) path-join $stage $p | with { (s) or { () fs.exists $s } $(path-join $d $p) } } "P's staged copy if any, else P in DIR"
-def edit-why-new { (st) nth $st 1 | with { (src) text "" | with { (ok) nth $st 3 | concat " exists; copy SEARCH lines from it" | with { (m) try { () not $src { fs.exists } | $ok } $m } } } }
-def edit-why-old { (st) nth $st 1 | with { (src) nth $st 2 | with { (o1) text "" | with { (ok) nth $st 3 | with { (p) concat "SEARCH must match exactly one place in " $p | with { (ms) or { () fs.exists $src | $ms } $(concat "no such file: " $p) } | with { (m) try { () concat "\n" $(read $src) | with { (cur) length $cur | sub $(replace $cur $o1 "" | length) } | with { (k) length $o1 | equals $k } | $ok } $m } } } } } }
-def edit-why { (d stage p o) edit-source $d $stage $p | list $(format "\n{}\n" $o) $p | with { (st) text edit-why-new | with { (cr) or { () equals $o "" | $cr } edit-why-old } | with { (c) list $st | map $c | concat } } } "Empty text if SEARCH O applies to P, else the reason"
-def edit-put { (d stage p o n) edit-source $d $stage $p | with { (src) try { () read $src } "" } | with { (cur) concat "\n" $cur | replace $(format "\n{}\n" $o) $(concat "\n" $n) | drop 1 | with { (mod) or { () equals $o "" | $n } $mod } } | with { (x) path-join $stage $p | with { (dst) path-dirname $dst | fs.mkdir | $x | write $dst } } } "Write P's edited text to the staging copy"
-def edit-stage { (d stage c) try $c { (x) edit-parse $d $x } { (err) list "" "" "" $(format "malformed edit block ({}): expected a file path alone on a line, SEARCH, =======, and REPLACE" $err) } | with { (e) nth $e 1 | with { (p) nth $e 2 | with { (o) nth $e 3 | with { (n) nth $e 4 | with { (r1) text "" | with { (ok) try { () edit-safe $d $p | $ok } $(concat "unsafe path: " $p) } | with { (r2) list $r1 $r2 | keep { nonempty } | if { nonempty } { first } else { (_) try { () edit-why $d $stage $p $o } "unreadable" } | with { (why) or { () equals $why "" | $d | edit-put $stage $p $o $n | $why } $why } } } } } } } } "Stage edit block C for DIR; return empty text, or why it failed"
-def edit-commit { (d stage) concat $stage / | with { (pre) fs.walk $stage | keep { fs.is-file } | keep { not { fs.is-link } } | each { (f) path-join $d $(strip-prefix $f $pre) | with { (dst) path-dirname $dst | fs.mkdir | $f | read | write $dst } } } } "Copy the staging copy into DIR"
-def edit-apply { (r d) runs-dir | fs.mkdir | path-join llama-stage-XXXXXX | fs.temp-dir | with { (stage) edit-blocks $r | with { (bs) count $bs | with { (k) text "" | with { (ok) try { () gt $k 0 | $ok } "no edit blocks" } } | with { (r0) each $bs { (c) edit-stage $d $stage $c } | push $r0 | keep { nonempty } | unlines } } | with { (why) or { () equals $why "" | $d | edit-commit $stage | $stage | fs.remove-tree | $why } $why } } } "Apply R's edit blocks in DIR, then delete the staging copy; return empty text, or why none were applied"
+def edit-safe { (d p) lower $p | check { not { matches $edit-unsafe } } "unsafe path" | $p | edit-prefixes | for { (x) edit-link $d $x } | $d | edit-special $p } "Fail unless P is relative, inside DIR, outside .git in any case, free of symbolic links, and not a special file"
+def edit-source { (d stage p) path-join $stage $p | or { fs.exists } $(path-join $d $p) } "P's staged copy if any, else P in DIR"
+def edit-once { (src o) concat "\n" $(read $src) | let cur | length $cur | sub $(replace $cur $o "" | length) | equals $(length $o) } "Mismatch unless O occurs once in a newline and file SRC"
+def edit-why { (d stage p o) edit-source $d $stage $p | if { (src) fs.exists $src | $o | equals "" } { (_) concat $p " exists; copy SEARCH lines from it" } elif { (_) equals $o "" } { (_) text "" } elif { not { fs.exists } } { (_) concat "no such file: " $p } elif { edit-once $(format "\n{}\n" $o) } { (_) text "" } else { (_) concat "SEARCH must match exactly one place in " $p } } "Empty text if SEARCH O applies to P, else the reason"
+def edit-put { (d stage p o n) path-join $stage $p | let dst | path-dirname $dst | fs.mkdir | if { (_) equals $o "" } { (_) $n } else { (_) concat "\n" $(edit-source $d $stage $p | read) | replace $(format "\n{}\n" $o) $(concat "\n" $n) | drop 1 } | write $dst } "Write P's edited text to the staging copy"
+def edit-stage { (d stage c) try $c { (x) edit-parse $d $x } { (err) list "" "" "" $(format "malformed edit block ({}): expected a file path alone on a line, SEARCH, =======, and REPLACE" $err) } | let e | nth $e 1 | let p | $e | nth 2 | let o | $e | nth 4 | or { nonempty } { (_) try { () edit-safe $d $p | try { (_) edit-why $d $stage $p $o } "unreadable" } $(concat "unsafe path: " $p) } | if { equals "" } { (why) $d | edit-put $stage $p $o $(nth $e 3) | $why } else { (why) $why } } "Stage edit block C for DIR; return empty text, or why it failed"
+def edit-commit { (d stage) fs.walk $stage | keep { fs.is-file } | keep { not { fs.is-link } } | for { (f) path-join $d $(strip-prefix $f $(concat $stage /)) | let dst | path-dirname $dst | fs.mkdir | $f | read | write $dst } } "Copy the staging copy into DIR"
+def edit-apply { (r d) runs-dir | fs.mkdir | path-join llama-stage-XXXXXX | fs.temp-dir | let stage | $r | edit-blocks | if { nonempty } { each { (c) edit-stage $d $stage $c } } else { (_) list "no edit blocks" } | keep { nonempty } | unlines | if { equals "" } { (why) $d | edit-commit $stage | $why } else { (why) $why } | let why | $stage | fs.remove-tree | $why } "Apply R's edit blocks in DIR, then delete the staging copy; return empty text, or why none were applied"
 
-# A llama state is a list of text: PROMPT DIR MODEL, then REPLY and why its
-# edits failed, empty if they applied.
-def llama-read { (st) nth $st 1 | llama-chat $(nth $st 3) } "Return the reply"
-def llama-done { (st) nth $st 4 } "Return the applied reply"
-def llama-retry { (st) format "{}\n\nYour previous reply:\n{}\n\nIts edits were not applied:\n{}\nReply with all edit blocks again, corrected. Copy SEARCH lines exactly from the file." $(nth $st 1) $(nth $st 4) $(nth $st 5) | llama-chat $(nth $st 3) | with { (r) edit-apply $r $(nth $st 2) | with { (e) format "edits not applied:\n{}\nReply:\n{}" $e $r | with { (msg) check $e { equals "" } $msg } } | $r } } "Ask again with the reasons; apply that reply or fail"
-def llama-write { (st) nth $st 1 | llama-chat $(nth $st 3) | with { (r) edit-apply $r $(nth $st 2) | with { (e) push $st $r $e } } | with { (st2) nth $st2 5 | with { (e) text llama-done | with { (ok) or { () equals $e "" | $ok } llama-retry } } | with { (c) list $st2 | map $c | concat } } } "Apply the reply's edits, retrying once with the reasons"
-def agent-llama { (p d m mode) llama-context $d | with { (c) llama-rule $mode | with { (rule) format "Project files:\n\n{}\n\n{}{}" $c $p $rule } } | list $d $m | list | map $(by-mode $mode llama-read llama-write) | concat } "Ask llama-server; in write mode apply its edit blocks in DIR"
+def llama-retry { (q d m r why) format "{}\n\nYour previous reply:\n{}\n\nIts edits were not applied:\n{}\nReply with all edit blocks again, corrected. Copy SEARCH lines exactly from the file." $q $r $why | llama-chat $m | let r2 | edit-apply $r2 $d | let e | check $e { equals "" } $(format "edits not applied:\n{}\nReply:\n{}" $e $r2) | $r2 } "Send Q again with reply R and WHY its edits failed; apply the new reply or fail"
+def llama-write { (q d m) llama-chat $q $m | let r | edit-apply $r $d | if { equals "" } { (_) $r } else { (why) llama-retry $q $d $m $r $why } } "Apply the reply's edits, retrying once with the reasons"
+def agent-llama { (p d m mode) format "Project files:\n\n{}\n\n{}{}" $(llama-context $d) $p $(llama-rule $mode) | if { (_) equals $mode read } { llama-chat $m } else { llama-write $d $m } } "Ask llama-server; in write mode apply its edit blocks in DIR"
 def agent-dry { (p d m mode) format "[dry {}]\n{}" $(list $mode $d $m | unwords) $p } "Return the prompt instead of running an agent"
 list claude codex cursor llama dry | as agents "Known agent names: those with a built-in sandbox, llama, which runs no commands, and dry"
 def agent { (name p d m mode) list $p | map $(concat agent- $name) $d $m $mode | concat } "Run agent NAME on PROMPT in DIR"
 
 # Targets: a list of KIND DIR BRIEF. BRIEF opens every prompt.
-def target { (kind d b) check $d { fs.is-dir } "not a directory" | with { (x) list $kind $x $b } }
-def target-path { (d) text "Target: the project in the working directory." | with { (b) target path $d $b } } "Target the code in DIR"
-def target-bug { (r d) concat "Target: a bug in the project in the working directory.\n\nBug report:\n" $r | with { (b) target bug $d $b } } "Target the bug REPORT in DIR"
-def target-feature { (s d) concat "Target: a feature for the project in the working directory.\n\nSpecification:\n" $s | with { (b) target feature $d $b } } "Target the feature SPEC in DIR"
+def target { (kind d b) check $d { fs.is-dir } "not a directory" | $kind | list $d $b }
+def target-path { (d) target path $d "Target: the project in the working directory." } "Target the code in DIR"
+def target-bug { (r d) target bug $d $(concat "Target: a bug in the project in the working directory.\n\nBug report:\n" $r) } "Target the bug REPORT in DIR"
+def target-feature { (s d) target feature $d $(concat "Target: a feature for the project in the working directory.\n\nSpecification:\n" $s) } "Target the feature SPEC in DIR"
 def target-kind { (t) nth $t 1 }
 def target-dir { (t) nth $t 2 }
 def target-brief { (t) nth $t 3 }
@@ -102,24 +98,25 @@ def render { (tmpl t h) replace $tmpl "{{target}}" $(target-brief $t) | replace 
 # Steps: ACTION@AGENT[:MODEL]. A parsed step is the re.groups list:
 # spec, action, agent, ":MODEL", MODEL.
 text '^([a-z][a-z-]*)@([a-z]+)(:(.+))?$' | as step-re
-def parse-step { (s) step-re | with { (re) check $s { matches $re } "expected ACTION@AGENT[:MODEL]" | re.groups $re } }
+def parse-step { (s) check $s { matches $step-re } "expected ACTION@AGENT[:MODEL]" | re.groups $step-re }
 def step-spec { (p) nth $p 1 }
 def step-action { (p) nth $p 2 }
 def step-agent { (p) nth $p 3 }
 def step-model { (p) nth $p 5 }
-def check-step { (p) step-agent $p | with { (n) agents | check { any { equals $n } } "unknown agent" } | $p | step-action | action-file | check { fs.is-file } "unknown action" | $p | step-action | action-mode | $p } "Return STEP if its agent and action exist"
-def run-step { (t p h) step-action $p | action-body | render $t $h | with { (q) step-action $p | action-mode | with { (mode) target-dir $t | with { (d) step-model $p | with { (m) step-agent $p | agent $q $d $m $mode } } } } }
-def heading { (p) step-spec $p | with { (s) concat "## " $s } }
+def check-step { (p) step-agent $p | check { (n) $agents | any { equals $n } } "unknown agent" | $p | step-action | action-file | check { fs.is-file } "unknown action" | $p | step-action | action-mode | $p } "Return STEP if its agent and action exist"
+def run-step { (t p h) step-agent $p | agent $(step-action $p | action-body | render $t $h) $(target-dir $t) $(step-model $p) $(step-action $p | action-mode) }
+def heading { (p) concat "## " $(step-spec $p) }
+def new-path { () runs-dir | fs.mkdir | path-join $(time.local "%Y%m%d-%H%M%S" | concat -XXXXXX) } "A template in CMDR_AGENT_RUNS for a new log or run"
+def log-path { () env.or CMDR_AGENT_RUN_ID "" | if { equals "" } { (_) new-path | fs.temp-file } else { (id) run-file $id log } }
 def log-append { (x log) concat $x "\n\n" | append $log | $x } "Append TEXT and a blank line to LOG"
 
 # Chains. Every step is checked before the first agent runs. Each step gets
 # the previous output as {{input}} and every earlier one as {{history}}.
 # The log in CMDR_AGENT_RUNS records the run; steps do not read it.
-def new-log { () runs-dir | fs.mkdir | with { (r) time.local "%Y%m%d-%H%M%S" | concat -XXXXXX | with { (n) fs.temp-file $(path-join $r $n) } } } "A new log file in CMDR_AGENT_RUNS"
-def run-log { (t) env.or CMDR_AGENT_RUN_ID "" | if { equals "" } { (_) new-log } else { (id) run-file $id log } | with { (log) format "# Run\n\n{}\n\n" $(target-brief $t) | write $log | $log } } "A log for TARGET's chain; a detached run's is in its directory"
-def first-history { (input) or $input { (x) list "## input" $(nonempty $x) } $(list) } "History holding INPUT, or empty"
-def chain-step { (h t p log) heading $p | log-append $log | with { (head) run-step $t $p $h | log-append $log | with { (out) push $h $head $out } } }
-def chain-from { (t specs input) map $specs parse-step | map check-step | with { (steps) run-log $t | with { (log) fold $steps $(first-history $input) { (h p) chain-step $h $t $p $log } } } | history-last } "Run STEPS on TARGET, the first with INPUT; return the last output"
+def run-log { (t) log-path | let log | $t | target-brief | with { (b) format "# Run\n\n{}\n\n" $b } | write $log | $log } "A log for TARGET's chain; a detached run's is in its directory"
+def first-history { (input) if $input { nonempty } { (x) list "## input" $x } else { (_) list } } "History holding INPUT, or empty"
+def chain-step { (h t p log) heading $p | log-append $log | let head | $t | run-step $p $h | log-append $log | let out | $h | push $head $out }
+def chain-from { (t specs input) map $specs parse-step | map check-step | let steps | $t | run-log | let log | $steps | fold $(first-history $input) { (h p) chain-step $h $t $p $log } | history-last } "Run STEPS on TARGET, the first with INPUT; return the last output"
 def chain { (t specs) chain-from $t $specs "" } "Run STEPS on TARGET in order; return the last output"
 def ask { (t a q) chain-from $t $(concat ask@ $a | list) $q } "Ask AGENT[:MODEL] about TARGET, without edits"
 def edit { (t a q) chain-from $t $(concat edit@ $a | list) $q } "Have AGENT[:MODEL] change TARGET as PROMPT says"
@@ -129,29 +126,29 @@ list survey@claude review@codex report@claude | as audit-steps
 list reproduce@claude diagnose@codex patch@claude review@codex | as fix-steps
 list plan@claude critique@codex implement@claude verify@codex review@cursor | as build-steps
 def workflow { (t kind steps) require-kind $t $kind | chain $steps } "Run STEPS on TARGET if its kind is KIND"
-def audit { (t) audit-steps | with { (s) workflow $t path $s } } "Survey, review, and report on a path target"
-def fix { (t) fix-steps | with { (s) workflow $t bug $s } } "Reproduce, diagnose, patch, and review a bug target"
-def build { (t) build-steps | with { (s) workflow $t feature $s } } "Plan, critique, implement, verify, and review a feature target"
+def audit { (t) workflow $t path $audit-steps } "Survey, review, and report on a path target"
+def fix { (t) workflow $t bug $fix-steps } "Reproduce, diagnose, patch, and review a bug target"
+def build { (t) workflow $t feature $build-steps } "Plan, critique, implement, verify, and review a feature target"
 
 # Command lines: CMD DIR ..., as agent.cmdr takes them.
 list "usage: agent.cmdr ask DIR AGENT[:MODEL] PROMPT ..." "       agent.cmdr edit DIR AGENT[:MODEL] PROMPT ..." "       agent.cmdr chain DIR STEP ..." "       agent.cmdr audit DIR [STEP ...]" "       agent.cmdr fix DIR REPORT-FILE [STEP ...]" "       agent.cmdr build DIR SPEC-FILE [STEP ...]" "       agent.cmdr start ask|edit|chain|audit|fix|build ..." "       agent.cmdr status [ID ...]" "       agent.cmdr log|result|cancel ID" "       agent.cmdr wait ID ..." | unlines | as cli-usage
 def cli-args { (a n) count $a | check { ge $n } $cli-usage | $a } "Return ARGS if it has at least N items, else fail with usage"
 def after { (xs n) tail $xs $(count $xs | sub $n) } "Drop the first N items"
 def cli-steps { (a n d) after $a $n | or { nonempty } $d } "Items after N, or D if there are none"
-def cli-prompt { (a f) cli-args $a 4 | nth 2 | target-path | list | map $f $(nth $a 3) $(after $a 3 | unwords) | concat }
-def cli-ask { (a) cli-prompt $a ask }
-def cli-edit { (a) cli-prompt $a edit }
+def cli-ask { (a) cli-args $a 4 | nth 2 | target-path | ask $(nth $a 3) $(after $a 3 | unwords) }
+def cli-edit { (a) cli-args $a 4 | nth 2 | target-path | edit $(nth $a 3) $(after $a 3 | unwords) }
 def cli-chain { (a) cli-args $a 3 | nth 2 | target-path | chain $(after $a 2) }
-def cli-audit { (a) cli-args $a 2 | nth 2 | target-path | with { (t) audit-steps | with { (d) cli-steps $a 2 $d | with { (s) workflow $t path $s } } } }
-def cli-fix { (a) cli-args $a 3 | nth 3 | read | target-bug $(nth $a 2) | with { (t) fix-steps | with { (d) cli-steps $a 3 $d | with { (s) workflow $t bug $s } } } }
-def cli-build { (a) cli-args $a 3 | nth 3 | read | target-feature $(nth $a 2) | with { (t) build-steps | with { (d) cli-steps $a 3 $d | with { (s) workflow $t feature $s } } } }
+def cli-audit { (a) cli-args $a 2 | nth 2 | target-path | workflow path $(cli-steps $a 2 $audit-steps) }
+def cli-fix { (a) cli-args $a 3 | nth 3 | read | target-bug $(nth $a 2) | workflow bug $(cli-steps $a 3 $fix-steps) }
+def cli-build { (a) cli-args $a 3 | nth 3 | read | target-feature $(nth $a 2) | workflow feature $(cli-steps $a 3 $build-steps) }
 list ask edit chain audit fix build | as cli-commands "Commands that run agents"
-def cli-check { (a) cli-args $a 2 | first | check { (c) cli-commands | any { equals $c } } $cli-usage | $a } "Return ARGS if they name a command that runs agents, else fail with usage"
-def cli { (a) cli-check $a | first | with { (c) list $a | map $(concat cli- $c) | concat } } "Run the command line ARGS, CMD DIR ...; return its output"
+def cli-check { (a) cli-args $a 2 | first | check { (c) $cli-commands | any { equals $c } } $cli-usage | $a } "Return ARGS if they name a command that runs agents, else fail with usage"
+def cli { (a) cli-check $a | list | map $(concat cli- $(first $a)) | concat } "Run the command line ARGS, CMD DIR ...; return its output"
 
 # Detached runs: agent.start runs a command line in its own session, and
 # $CMDR_AGENT_RUNS/ID records it. See ../docs/dev/agent-runs.md.
-def run-put { (x id f) run-file $id $f | with { (p) concat $p .tmp | with { (t) write $x $t | with { (_) fs.move $t $p } } } | $x } "Replace run ID's file F with X by a rename, so readers never see part of it; return X"
+def run-put { (x id f) fs.write-atomic $x $(run-file $id $f) } "Replace run ID's file F with X, so readers never see part of it; return X"
+def run-end { (id s) run-put $s $id state } "Record state S for run ID; return S"
 def run-read { (id f) run-file $id $f | try { (p) fs.exists $p | read | trim } "" } "Run ID's file F, trimmed; empty text if it is missing"
 def cmdr-exe { () env.or CMDR_AGENT_CMDR cmdr } "The cmdr a detached run uses"
 def real-dir { (d) fs.realpath $d } "DIR with links resolved"
@@ -159,24 +156,26 @@ def runs { () runs-dir | fs.mkdir | fs.dirs | keep { (d) path-join $d state | fs
 def run-live { (id) run-read $id pid | if { equals "" } { (_) text "" } else { (p) proc.alive $p } } "Succeed while run ID's process may be running; a zombie has exited"
 def run-state { (id) run-file $id state | check { fs.is-file } $(concat "no such run: " $id) | read | trim } "Run ID's recorded state"
 def gone-state { (id) run-state $id | if { equals running } { (_) text lost } else { (s) $s } } "Run ID's state, read after its process is gone"
-def state { (id) run-state $id | if { equals running } { (s) or { () run-live $id | $s } "" } else { (s) $s } | if { equals "" } { (_) gone-state $id } else { (s) $s } } "running, done, failed, cancelled, or lost: running recorded, but the process is gone"
-def holder { (d) runs | keep { (id) run-read $id dir | equals $d | with { (_) state $id | equals running } } } "Live runs that may write in DIR"
+def state { (id) run-state $id | if { equals running } { (s) or { () run-live $id | $s } { (_) gone-state $id } } else { (s) $s } } "running, done, failed, cancelled, or lost: running recorded, but the process is gone"
+def holder { (d) runs | keep { (id) run-read $id dir | equals $d | $id | state | equals running } } "Live runs that may write in DIR"
 def lock-check { (a d) first $a | if { equals ask } { (_) list } else { (_) holder $d } | check { empty } $(concat "a run is already writing in " $d) } "Fail if ARGS may write in DIR while a live run may too"
-def new-run { () runs-dir | fs.mkdir | with { (r) time.local "%Y%m%d-%H%M%S" | concat -XXXXXX | with { (n) fs.temp-dir $(path-join $r $n) | path-basename } } } "Make a run directory; return its id"
-def start-in { (a d) lock-check $a $d | with { (_) new-run } | with { (id) run-put $d $id dir | with { (_) run-put $(unwords $a) $id argv } | with { (_) run-put $(time.now) $id started } | with { (_) run-put running $id state } | with { (_) run-file $id run.err } | with { (e) list err $e | spawn env $(concat CMDR_AGENT_RUN_ID= $id) $(cmdr-exe) $(path-join $home-dir run.cmdr) $a } | run-put $id pid | $id } } "Spawn ARGS as a run in DIR; return its id"
-def start { (a) cli-check $a | nth 2 | check { fs.is-dir } "not a directory" | real-dir | with { (d) start-in $a $d } } "Run the command line ARGS, CMD DIR ..., in its own session; return its run id at once"
-def run-detached { (a) env.get CMDR_AGENT_RUN_ID | with { (id) try { () cli $a | run-put $id result | with { (_) run-put done $id state } } { (e) run-put $e $id error | with { (_) run-put failed $id state } } } } "The body of a detached run: run ARGS, then record its result or error"
-def run-error { (id s) run-read $id error | or { nonempty } $(run-read $id run.err) | with { (e) format "run {} {}: {}" $id $s $e } } "Why run ID ended in state S"
+def new-run { () new-path | fs.temp-dir | path-basename } "Make a run directory; return its id"
+def run-record { (id a d) list dir $d argv $(unwords $a) started $(time.now) state running | lists.batched 2 | for { (kv) nth $kv 2 | run-put $id $(nth $kv 1) } } "Write run ID's first files, its state last"
+def spawn-options { (id) list err $(run-file $id run.err) env $(dict.of CMDR_AGENT_RUN_ID $id) }
+def start-in { (a d) lock-check $a $d | with { (_) new-run } | let id | run-record $id $a $d | $id | spawn-options | spawn $(cmdr-exe) $(path-join $home-dir run.cmdr) $a | run-put $id pid | $id } "Spawn ARGS as a run in DIR; return its id"
+def start { (a) cli-check $a | nth 2 | check { fs.is-dir } "not a directory" | real-dir | let d | $a | start-in $d } "Run the command line ARGS, CMD DIR ..., in its own session; return its run id at once"
+def run-detached { (a) env.get CMDR_AGENT_RUN_ID | let id | try { () cli $a | run-put $id result | $id | run-end done } { (e) run-put $e $id error | $id | run-end failed } } "The body of a detached run: run ARGS, then record its result or error"
+def run-error { (id s) format "run {} {}: {}" $id $s $(run-read $id error | or { nonempty } $(run-read $id run.err)) } "Why run ID ended in state S"
 def wait-one { (id) retry 604800 every 1 { () state $id | check { not { equals running } } "still running" } } "Block until run ID ends, at most a week; return its state"
-def result { (id) wait-one $id | if { equals done } { (_) run-file $id result | read } else { (s) run-error $id $s | with { (m) check "" { nonempty } $m } } } "Block until run ID ends; return its output, or fail with why it did not finish"
-def wait { (ids) each $ids { (id) wait-one $id } | with { (ss) check $ss { all { equals done } } $(each $ids { (id) list $id $(state $id) | unwords } | unlines) | $ids } } "Block until each run in IDS ends; return IDS, or fail if any did not finish"
-def stop-group { (id p) concat - $p | with { (g) try { () proc.kill $g TERM } "" | with { (_) try { () retry 20 every 0.25 { () not $id { run-live } } } { (_) try { () proc.kill $g KILL } "" } } } } "SIGTERM run ID's process group P, then SIGKILL it if it is still there after 5 seconds"
-def cancel { (id) state $id | if { equals running } { (_) run-read $id pid | check { nonempty } "run has no pid yet" | with { (p) stop-group $id $p } | with { (_) run-state $id | if { equals running } { (_) run-put cancelled $id state } else { (s) $s } } } else { (s) $s } } "Stop run ID's process group if it is running; return its state"
+def result { (id) wait-one $id | if { equals done } { (_) run-file $id result | read } else { (s) run-error $id $s | fail } } "Block until run ID ends; return its output, or fail with why it did not finish"
+def wait { (ids) map $ids wait-one | check { all { equals done } } $(each $ids { (id) list $id $(state $id) | unwords } | unlines) | $ids } "Block until each run in IDS ends; return IDS, or fail if any did not finish"
+def stop-group { (id p) concat - $p | let g | try $g { proc.kill TERM } "" | try { (_) retry 20 every 0.25 { () not $id { run-live } } } { (_) try { () proc.kill $g KILL } "" } } "SIGTERM run ID's process group P, then SIGKILL it if it is still there after 5 seconds"
+def cancel { (id) state $id | if { equals running } { (_) run-read $id pid | check { nonempty } "run has no pid yet" | let p | $id | stop-group $p | $id | run-state | if { equals running } { (_) run-end $id cancelled } else { (s) $s } } else { (s) $s } } "Stop run ID's process group if it is running; return its state"
 def elapsed { (id) run-read $id started | if { equals "" } { (_) text - } else { (t0) state $id | if { equals running } { (_) time.now } else { (_) run-file $id state | fs.mtime } | sub $t0 | concat s } } "How long run ID ran, or has run so far"
 def step { (id) run-file $id log | try { (f) read $f | lines | keep { starts-with "## " } | last | strip-prefix "## " } "-" } "The step run ID is on, or ran last"
 def status-row { (id) format "{}\t{}\t{}\t{}\t{}" $id $(state $id) $(elapsed $id) $(step $id) $(run-read $id argv) } "One line on run ID"
 def status { (ids) or { () nonempty $ids } $(runs) | each { (id) status-row $id } | unlines } "One line per run in IDS, or per run: id, state, seconds, step, command line"
-def stream-item { (c) or { () json.text $c type } "" | if { equals text } { (_) json.text $c text } elif { equals tool_use } { (_) or { () json.get $c input } null | utf8.take 120 | with { (i) concat "> " $(json.text $c name) " " $i } } else { (_) text "" } } "A content item of a claude event: its text, or a tool call's name and input"
+def stream-item { (c) or { () json.text $c type } "" | if { equals text } { (_) json.text $c text } elif { equals tool_use } { (_) concat "> " $(json.text $c name) " " $(or { () json.get $c input } null | utf8.take 120) } else { (_) text "" } } "A content item of a claude event: its text, or a tool call's name and input"
 def stream-event { (e) or { () json.text $e type | equals assistant | $e | json.type message content | equals array | $e | json.values message content } $(list) | each { (c) stream-item $c } | keep { nonempty } | unlines } "An assistant event's text and tool calls; empty for other events"
 def stream-line { (l) or { () json.valid $l | json.type | equals object | $l | stream-event } $l } "A line of claude's stream-json as text and tool calls; other lines unchanged"
-def log { (id) run-state $id | with { (_) run-read $id log } | with { (l) run-file $id out | try { (f) fs.exists $f | read } "" | with { (o) lines $o | each { (x) stream-line $x } | keep { nonempty } | unlines } | with { (o) list $l $o | keep { nonempty } | join "\n\n" } } } "Run ID's log, then its current step's output so far"
+def log { (id) run-state $id | $id | run-read log | let l | $id | run-file out | try { (f) fs.exists $f | read } "" | lines | map stream-line | keep { nonempty } | unlines | let o | $l | list $o | keep { nonempty } | join "\n\n" } "Run ID's log, then its current step's output so far"

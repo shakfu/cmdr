@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "cmdr.h"
 #include "extensions.h"
+#include "../ext/utf8/utf8.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -39,15 +40,84 @@ static const cmdr_command commands[] = {
 };
 static const cmdr table = {commands, 1, &cmdr_primitives};
 
-static int evaluate(cmdr_session *session, const char *line)
+static int errors_json;
+
+/* A JSON string, with each invalid UTF-8 byte as U+FFFD. */
+static void put_json(const char *key, const char *text, FILE *out)
+{
+    const unsigned char *p = (const unsigned char *)text, *end = p + strlen(text);
+    fprintf(out, "\"%s\": \"", key);
+    while (p < end) {
+        size_t n = utf8_length(p, end);
+        if (!n) fputs("\\ufffd", out);
+        else if (*p == '"' || *p == '\\') fprintf(out, "\\%c", *p);
+        else if (*p < 0x20 || *p == 0x7f) fprintf(out, "\\u%04x", *p);
+        else fwrite(p, 1, n, out);
+        p += n ? n : 1;
+    }
+    fputc('"', out);
+}
+
+/* Report error on stderr. f says where it arose, or is NULL if no line did.
+ * path is the file being run, or NULL. With --errors json, write one object a
+ * line, leaving out what is unknown. */
+static void report(const char *path, const char *error, const cmdr_failure *f)
+{
+    static const char *const kinds[] = {"error", "syntax", "name", "arguments", "error", "mismatch",
+                                        "interrupted"};
+    if (!error) error = "command failed";
+    if (!errors_json) { fprintf(stderr, "cmdr: %s\n", error); return; }
+    /* file and line hold the "PATH:LINE: " that a script's message starts with. */
+    size_t n = path ? strlen(path) : 0;
+    if (n && !strncmp(error, path, n) && error[n] == ':') {
+        size_t digits = strspn(error + n + 1, "0123456789");
+        if (digits && !strncmp(error + n + 1 + digits, ": ", 2)) error += n + digits + 3;
+        else if (error[n + 1] == ' ') error += n + 2;
+    }
+    fprintf(stderr, "{\"kind\": \"%s\", ", kinds[f ? f->kind : 0]);
+    put_json("message", error, stderr);
+    if (f) fprintf(stderr, ", \"phase\": \"%s\"", f->checked ? "check" : "run");
+    if (f && f->path[0]) path = f->path;
+    if (path) { fputs(", ", stderr); put_json("file", path, stderr); }
+    if (f && f->line) fprintf(stderr, ", \"line\": %lu", f->line);
+    if (f && f->column)
+        fprintf(stderr, ", \"column\": %lu, \"end_line\": %lu, \"end_column\": %lu", f->column,
+                f->end_line, f->end_column);
+    if (f && f->command[0]) { fputs(", ", stderr); put_json("command", f->command, stderr); }
+    if (f && f->usage[0]) { fputs(", ", stderr); put_json("usage", f->usage, stderr); }
+    fputs("}\n", stderr);
+}
+
+/* report the last failure; first is the pipeline's line, if no script holds it. */
+static void report_failure(const char *path, const char *error, unsigned long first)
+{
+    cmdr_failure f;
+    if (cmdr_last_failure(&f)) f = (cmdr_failure){.kind = CMDR_FAILURE_ERROR, .line = 1};
+    if (!f.path[0] && f.line) {
+        f.line += first - 1;
+        f.end_line += first - 1;
+    }
+    report(path, error, &f);
+}
+
+static void report_errno(const char *path)
+{
+    char *error;
+    cmdr_error(&error, "%s: %s", path, strerror(errno));
+    report(path, error, NULL);
+    free(error);
+}
+
+/* Evaluate the pipeline that starts at line first of the input. */
+static int evaluate(cmdr_session *session, const char *line, unsigned long first)
 {
     cmdr_value value;
     char *error;
     int status = cmdr_session_eval(session, line, &value, &error);
     if (!status) status = cmdr_renderable(&value, &error);
     fflush(stdout); /* Keep errors in order with earlier output. */
-    if (status && !exiting) fprintf(stderr, "cmdr: %s\n", error ? error : "command failed");
-    else if (!status && cmdr_print(&value, stdout)) { fprintf(stderr, "cmdr: output failed\n"); status = 1; }
+    if (status && !exiting) report_failure(NULL, error, first);
+    else if (!status && cmdr_print(&value, stdout)) { report(NULL, "output failed", NULL); status = 1; }
     cmdr_free(&value);
     free(error);
     return status;
@@ -62,14 +132,14 @@ static int load(cmdr_session *session, const char *path, size_t argc, char **arg
         status = cmdr_session_prelude(session, &error);
     } else {
         FILE *file = fopen(path, "r");
-        if (!file) { fprintf(stderr, "cmdr: %s: %s\n", path, strerror(errno)); return 1; }
+        if (!file) { report_errno(path); return 1; }
         fcntl(fileno(file), F_SETFD, FD_CLOEXEC); /* Programs it runs do not inherit it. */
         status = cmdr_session_load_args(session, file, path, argc, (const char *const *)argv,
                                         &error);
         fclose(file);
     }
     fflush(stdout);
-    if (status && !exiting) fprintf(stderr, "cmdr: %s\n", error);
+    if (status && !exiting) report_failure(path, error, 1);
     free(error);
     return status;
 }
@@ -103,17 +173,20 @@ static int evaluate_lines(cmdr_session *session, const char *text)
 {
     char *pipeline = NULL;
     size_t used = 0;
+    unsigned long number = 0, first = 1;
     int status = 0;
     while (!status && *text) {
         size_t n = strcspn(text, "\n");
         n += text[n] == '\n';
+        ++number;
+        if (!used) first = number;
         if (!cmdr_join(&pipeline, &used, text, n) && used) {
             used = 0;
-            status = evaluate(session, pipeline);
+            status = evaluate(session, pipeline, first);
         }
         text += n;
     }
-    if (!status && used) status = evaluate(session, pipeline); /* Ends in a continuation. */
+    if (!status && used) status = evaluate(session, pipeline, first); /* Ends in a continuation. */
     free(pipeline);
     return status;
 }
@@ -232,10 +305,10 @@ static int check_main(const char *prelude, int argc, char **argv)
         if (in) {
             failed = cmdr_session_check(session, in, argv[i], &error);
             fclose(in);
-            if (failed) fprintf(stderr, "cmdr: %s\n", error);
+            if (failed) report_failure(argv[i], error, 1);
             free(error);
         } else if (!failed) {
-            fprintf(stderr, "cmdr: %s: %s\n", argv[i], strerror(errno));
+            report_errno(argv[i]);
             failed = 1;
         }
         if (failed) status = 1;
@@ -273,6 +346,7 @@ static int run(cmdr_session *session, const char *banner)
     int interactive = isatty(STDIN_FILENO);
     char *line = NULL, *pipeline = NULL;
     size_t capacity = 0, used = 0;
+    unsigned long number = 0, first = 1;
     int status = 0;
     int color = 0;
 #ifdef CMDR_EDITOR
@@ -304,8 +378,10 @@ static int run(cmdr_session *session, const char *banner)
             continue;
         }
         if (cmdr_interrupted()) break;
+        ++number;
+        if (!used) first = number;
         if (n >= 0 && memchr(line, '\0', (size_t)n)) {
-            fprintf(stderr, "cmdr: NUL byte\n");
+            report(NULL, "NUL byte", &(cmdr_failure){.kind = CMDR_FAILURE_ERROR, .line = number});
             status = 1;
             used = 0;
             continue;
@@ -317,12 +393,12 @@ static int run(cmdr_session *session, const char *banner)
 #ifdef CMDR_EDITOR
         if (ed) editor_remember(ed, pipeline);
 #endif
-        if (evaluate(session, pipeline)) status = 1;
+        if (evaluate(session, pipeline, first)) status = 1;
         if (cmdr_interrupted()) break;
         if (n < 0) break;
     }
     if (ferror(stdin) && !cmdr_interrupted()) {
-        fprintf(stderr, "cmdr: stdin: %s\n", strerror(errno));
+        report_errno("stdin");
         status = 1;
     }
 #ifdef CMDR_EDITOR
@@ -341,17 +417,19 @@ int main(int argc, char **argv)
     }
     if (argc > 1 && !strcmp(argv[1], "--fmt")) return format_main(argc - 1, argv + 1);
     /* --user replaces the standard prelude with ~/.cmdr/prelude.cmdr. */
-    int user = argc > 1 && !strcmp(argv[1], "--user");
-    argc -= user;
-    argv += user;
-    int trace = argc > 1 && !strcmp(argv[1], "--trace");
-    argc -= trace;
-    argv += trace;
+    int user = 0, trace = 0;
+    for (int used; argc > 1; argc -= used, argv += used) {
+        used = 1;
+        if (!user && !strcmp(argv[1], "--user")) user = 1;
+        else if (!trace && !strcmp(argv[1], "--trace")) trace = 1;
+        else if (!errors_json && argc > 2 && !strcmp(argv[1], "--errors") && !strcmp(argv[2], "json")) errors_json = used = 2;
+        else break;
+    }
     int command = argc > 1 && !strcmp(argv[1], "-c");
     int check = !trace && argc > 2 && !strcmp(argv[1], "--check") && argv[2][0] != '-';
     if ((command && argc != 3) || (!command && !check && argc > 1 && argv[1][0] == '-')) {
-        fprintf(stderr, "usage: cmdr [--user] [--trace] [-c PIPELINE | FILE [ARG ...]]\n"
-                        "       cmdr [--user] --check FILE ...\n"
+        fprintf(stderr, "usage: cmdr [--user] [--trace] [--errors json] [-c PIPELINE | FILE [ARG ...]]\n"
+                        "       cmdr [--user] [--errors json] --check FILE ...\n"
                         "       cmdr --fmt [--flat] [--check | -w] [FILE ...]\n       cmdr --version\n");
         return 2;
     }

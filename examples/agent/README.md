@@ -116,9 +116,9 @@ Names below are the module's own; an importer writes `agent.NAME`.
 
 ```text
 cmdr> import agent
-cmdr> agent.target-path . | with { (t) agent.ask $t claude:haiku "Where is the lexer?" }
+cmdr> agent.target-path . | agent.ask claude:haiku "Where is the lexer?"
 cmdr> read bug-142.md | agent.target-bug ~/src/app | agent.fix
-cmdr> read spec.md | agent.target-feature ~/src/app | with { (t) list plan@claude:opus critique@codex:gpt-5 implement@cursor verify@codex | with { (s) agent.chain $t $s } }
+cmdr> read spec.md | agent.target-feature ~/src/app | agent.chain $(list plan@claude:opus critique@codex:gpt-5 implement@cursor verify@codex)
 ```
 
 In the REPL, `import` searches the current directory first; run it from `examples/agent`, or set `CMDR_PATH`.

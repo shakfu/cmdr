@@ -1418,6 +1418,9 @@ static int check_body(const char *name, const cmdr_value *body, size_t argc, cha
     return 1;
 }
 
+/* The commands whose block's place or count depends on their arguments. */
+enum shape { SHAPE_TRY, SHAPE_CHECK, SHAPE_RETRY, SHAPE_IF };
+
 /* Call block argv[1] with subject, then argv[2..]. */
 static int run_body(const cmdr_value *subject, size_t argc,
                     const cmdr_value *argv, cmdr_value *out, char **detail)
@@ -1492,7 +1495,7 @@ COMMAND(not_command)
     return status;
 }
 
-/* The line's compiler binds NAME to the result; see compile_body. */
+/* The evaluator binds NAME to the result and passes nothing on; see evaluate. */
 COMMAND(let_command)
 {
     if (argc != 2) return cmdr_error(error, "usage: let VALUE NAME");
@@ -1770,15 +1773,16 @@ COMMAND(or_command)
     return status;
 }
 
-/* As or, but a mismatch fails with MESSAGE in place of the block's own. */
 /* The blocks of if's arguments from start: COND THEN pairs, as indexes of
- * their CONDs, and ELSE's index, or 0 if there is none. */
-static int if_shape(size_t argc, const cmdr_value *argv, size_t start, size_t *conds,
+ * their CONDs, and ELSE's index, or 0 if there is none. With partial set, an
+ * argument of kind none may be anything. */
+static int if_shape(size_t argc, const cmdr_value *argv, size_t start, int partial, size_t *conds,
                     size_t *n, size_t *otherwise, char **error)
 {
     *n = *otherwise = 0;
     for (size_t i = start; i < argc;) {
         int first = i == start;
+        if (partial && !first && argv[i].kind == CMDR_NONE) { *n = *otherwise = 0; return 0; }
         const char *word = first ? NULL : argv[i].kind == CMDR_TEXT ? argv[i].text : "";
         if (!first && strcmp(word, "elif") && strcmp(word, "else")) {
             char *got = cmdr_describe(&argv[i]);
@@ -1788,7 +1792,7 @@ static int if_shape(size_t argc, const cmdr_value *argv, size_t start, size_t *c
         }
         size_t at = first ? i : i + 1, need = !first && !strcmp(word, "else") ? 1 : 2;
         for (size_t k = at; k < at + need; ++k)
-            if (k >= argc || argv[k].kind != CMDR_BLOCK)
+            if (k >= argc || (argv[k].kind != CMDR_BLOCK && !(partial && argv[k].kind == CMDR_NONE)))
                 return cmdr_error(error, "if: expected a block for %s",
                                   need == 1 ? "else" : k == at ? "COND" : "THEN");
         if (need == 1) {
@@ -1812,12 +1816,12 @@ COMMAND(if_command)
     if (argc < 2) return cmdr_error(error, usage);
     size_t *conds = cmdr_realloc(NULL, argc, sizeof(*conds)), n, otherwise, start = 0;
     char *ignored = NULL;
-    int bad = argv[0].kind == CMDR_BLOCK ? if_shape(argc, argv, 0, conds, &n, &otherwise, &ignored)
+    int bad = argv[0].kind == CMDR_BLOCK ? if_shape(argc, argv, 0, 0, conds, &n, &otherwise, &ignored)
                                          : 1;
     if (bad) {
         free(ignored);
         start = 1;
-        bad = if_shape(argc, argv, 1, conds, &n, &otherwise, error);
+        bad = if_shape(argc, argv, 1, 0, conds, &n, &otherwise, error);
     }
     /* Every block's arity, before any runs, so a typo in a branch not taken fails. */
     for (size_t k = 0; !bad && k < n; ++k)
@@ -1861,6 +1865,7 @@ COMMAND(if_command)
     return status;
 }
 
+/* As or, but a mismatch fails with MESSAGE in place of the block's own. */
 COMMAND(check_command)
 {
     if (argc != 2 && argc != 3) return cmdr_error(error, "usage: check [INPUT] BLOCK MESSAGE");
@@ -1871,6 +1876,51 @@ COMMAND(check_command)
     if (failed != CMDR_MISMATCH) return failed;
     free(*error);
     return cmdr_error(error, "%s", argv[argc - 1].text), CMDR_MISMATCH;
+}
+
+/* As check_body, for an argument that may be unknown. */
+static int check_known(const char *name, const cmdr_value *body, size_t argc, char **error)
+{
+    return body->kind == CMDR_NONE ? 0 : check_body(name, body, argc, error);
+}
+
+/* As if_command checks its blocks. If an unknown first argument could be COND,
+ * leave the check to the call. */
+static int check_if(const char *name, size_t argc, const cmdr_value *argv, char **error)
+{
+    size_t *conds = cmdr_realloc(NULL, argc, sizeof(*conds)), n = 0, otherwise = 0;
+    char *ignored = NULL;
+    size_t start = argv[0].kind == CMDR_TEXT || if_shape(argc, argv, 0, 1, conds, &n, &otherwise, &ignored);
+    free(ignored);
+    int bad = 0;
+    if (start) bad = if_shape(argc, argv, 1, 1, conds, &n, &otherwise, error);
+    else if (argv[0].kind == CMDR_NONE) n = otherwise = 0;
+    for (size_t k = 0; !bad && k < n; ++k)
+        bad = check_known(name, &argv[conds[k]], start, error)
+            || check_known(name, &argv[conds[k] + 1], start, error);
+    if (!bad && otherwise) bad = check_known(name, &argv[otherwise], start, error);
+    free(conds);
+    return bad;
+}
+
+int cmdr_check_bodies(const cmdr_command *command, size_t argc, const cmdr_value *argv, char **error)
+{
+    const char *name = command->name;
+    size_t at = command->body.at;
+    if (command->body.checked == 1)
+        return at < argc ? check_known(name, &argv[at], command->body.count + argc - at - 1, error) : 0;
+    if (argc < 2) return 0;
+    switch ((enum shape)at) {
+    case SHAPE_IF: return check_if(name, argc, argv, error);
+    case SHAPE_TRY:
+        if (argv[argc - 1].kind == CMDR_BLOCK && check_body(name, &argv[argc - 1], 1, error)) return 1;
+        /* fall through */
+    case SHAPE_CHECK: return check_known(name, &argv[argc - 2], argc - 2, error);
+    case SHAPE_RETRY:
+        at = argv[1].kind == CMDR_TEXT && !strcmp(argv[1].text, "every") ? 3 : 1;
+        return at < argc ? check_known(name, &argv[at], argc - at - 1, error) : 0;
+    }
+    return 0;
 }
 
 static int save(const char *mode, const char *name, size_t argc, const cmdr_value *argv,
@@ -1892,6 +1942,11 @@ COMMAND(append_command) { return save("ab", "append", argc, argv, result, error)
 
 #define TEXT(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f, .text = 1}
 #define VALUE(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f}
+/* As VALUE, for a command that calls its argument at with count values, or shape. */
+#define BODY(n, u, lo, hi, at, count, d, f) \
+    {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .body = CMDR_BODY(at, count), .docstring = d, .run = f}
+#define SHAPED(n, u, lo, hi, shape, d, f) \
+    {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .body = {shape, 0, 2}, .docstring = d, .run = f}
 static const cmdr_command pure[] = {
     TEXT("text", "text [ARG ...]", 0, CMDR_ANY, "Join arguments with spaces", text_command),
     TEXT("upper", "upper TEXT", 1, 1, "Uppercase text", upper_command),
@@ -1928,22 +1983,22 @@ static const cmdr_command pure[] = {
     VALUE("filter", "filter LIST_OR_LINES TEXT", 2, 2, "Keep text items containing TEXT", filter_command),
     VALUE("count", "count LIST_OR_LINES", 1, 1, "Count items", count_command),
     VALUE("map", "map LIST_OR_LINES COMMAND [ARG ...]", 2, CMDR_ANY, "Apply a command to each item; COMMAND is looked up when map runs", map_command),
-    VALUE("each", "each LIST_OR_LINES BLOCK [ARG ...]", 2, CMDR_ANY, "Call a block per item", each_command),
-    VALUE("keep", "keep LIST_OR_LINES BLOCK [ARG ...]", 2, CMDR_ANY, "Keep items whose block succeeds", keep_command),
-    VALUE("not", "not VALUE BLOCK [ARG ...]", 2, CMDR_ANY, "Return VALUE if the block mismatches", not_command),
-    VALUE("let", "let VALUE NAME", 2, 2, "Return VALUE, and name it for the rest of the pipeline or block", let_command),
-    VALUE("for", "for LIST_OR_LINES BLOCK [ARG ...]", 2, CMDR_ANY, "Call a block per item for its effects, returning nothing", for_command),
-    VALUE("with", "with VALUE BLOCK [ARG ...]", 2, CMDR_ANY, "Call a block with VALUE", with_command),
-    VALUE("fold", "fold LIST_OR_LINES INIT BLOCK [ARG ...]", 3, CMDR_ANY, "Combine items, left to right", fold_command),
+    BODY("each", "each LIST_OR_LINES BLOCK [ARG ...]", 2, CMDR_ANY, 1, 1, "Call a block per item", each_command),
+    BODY("keep", "keep LIST_OR_LINES BLOCK [ARG ...]", 2, CMDR_ANY, 1, 1, "Keep items whose block succeeds", keep_command),
+    BODY("not", "not VALUE BLOCK [ARG ...]", 2, CMDR_ANY, 1, 1, "Return VALUE if the block mismatches", not_command),
+    VALUE("let", "let VALUE NAME", 2, 2, "Name VALUE for the rest of the pipeline or block, passing nothing on", let_command),
+    BODY("for", "for LIST_OR_LINES BLOCK [ARG ...]", 2, CMDR_ANY, 1, 1, "Call a block per item for its effects, returning nothing", for_command),
+    BODY("with", "with VALUE BLOCK [ARG ...]", 2, CMDR_ANY, 1, 1, "Call a block with VALUE", with_command),
+    BODY("fold", "fold LIST_OR_LINES INIT BLOCK [ARG ...]", 3, CMDR_ANY, 2, 2, "Combine items, left to right", fold_command),
     VALUE("format", "format TEMPLATE [ARG ...]", 1, CMDR_ANY, "Fill {} and {N} in TEMPLATE with ARGs, as Python's str.format", format_command),
     VALUE("concat", "concat [VALUE ...]", 0, CMDR_ANY, "Join text and list items without a separator", concat_command),
-    VALUE("retry", "retry N [every SECONDS] BLOCK [ARG ...]", 2, CMDR_ANY, "Call a block until it succeeds, at most N times", retry_command),
-    VALUE("repeat", "repeat N BLOCK [ARG ...]", 2, CMDR_ANY, "Call a block N times with ARGs; list the results", repeat_command),
-    VALUE("try", "try [INPUT] BLOCK FALLBACK", 2, 3, "Return FALLBACK, or a handler block's result for the error, if the block fails", try_command),
-    VALUE("or", "or [INPUT] BLOCK FALLBACK", 2, 3, "Return FALLBACK, or a handler block's result for the mismatch, if the block mismatches", or_command),
-    VALUE("if", "if [VALUE] COND THEN [elif COND THEN ...] [else ELSE]", 2, CMDR_ANY,
+    SHAPED("retry", "retry N [every SECONDS] BLOCK [ARG ...]", 2, CMDR_ANY, SHAPE_RETRY, "Call a block until it succeeds, at most N times", retry_command),
+    BODY("repeat", "repeat N BLOCK [ARG ...]", 2, CMDR_ANY, 1, 0, "Call a block N times with ARGs; list the results", repeat_command),
+    SHAPED("try", "try [INPUT] BLOCK FALLBACK", 2, 3, SHAPE_TRY, "Return FALLBACK, or a handler block's result for the error, if the block fails", try_command),
+    SHAPED("or", "or [INPUT] BLOCK FALLBACK", 2, 3, SHAPE_TRY, "Return FALLBACK, or a handler block's result for the mismatch, if the block mismatches", or_command),
+    SHAPED("if", "if [VALUE] COND THEN [elif COND THEN ...] [else ELSE]", 2, CMDR_ANY, SHAPE_IF,
           "Run THEN for the first COND that holds, else ELSE", if_command),
-    VALUE("check", "check [INPUT] BLOCK MESSAGE", 2, 3, "Mismatch with MESSAGE if the block mismatches", check_command),
+    SHAPED("check", "check [INPUT] BLOCK MESSAGE", 2, 3, SHAPE_CHECK, "Mismatch with MESSAGE if the block mismatches", check_command),
     TEXT("path-basename", "path-basename PATH", 1, 1, "Return the final path component", basename_command),
     TEXT("path-dirname", "path-dirname PATH", 1, 1, "Return the parent path", dirname_command),
 };

@@ -62,6 +62,16 @@ typedef struct {
 #define CMDR_ANY ((size_t)-1)
 #define CMDR_ARGS(min, max) {(min), (max), 1}
 
+/* Where a command takes a block it calls: argument at, from 0, a piped value
+ * included. The block receives count values, then each argument after it. A
+ * line that writes a block there with other parameters, or writes text there,
+ * fails before any stage runs. {0} leaves it to the command's own check. */
+typedef struct {
+    size_t at, count;
+    int checked; /* 2 is libcmdr's own, for commands such as if. */
+} cmdr_body;
+#define CMDR_BODY(at, count) {(at), (count), 1}
+
 typedef struct {
     const char *name;
     const char *usage;     /* Syntax shown by help; NULL shows the name. */
@@ -74,6 +84,7 @@ typedef struct {
      * refers to it. It must outlive every line compiled against it. */
     const cmdr_value *value;
     cmdr_args args; /* For run; a block's and a value's are known. */
+    cmdr_body body; /* For run. */
 } cmdr_command;
 
 /* A command table searched before its parent. */
@@ -181,6 +192,36 @@ int cmdr_eval(const cmdr *repl, const char *line, cmdr_value *result, char **err
 /* Check a line's syntax, nested blocks included, without resolving names or
  * checking for unused parameters; docs/grammar.ebnf marks what it checks. */
 int cmdr_check_syntax(const char *line, char **error);
+
+/* Why a line failed. The first three are found before any stage runs. */
+typedef enum {
+    CMDR_FAILURE_SYNTAX = 1,
+    CMDR_FAILURE_NAME,        /* An unknown command or reference, or an unused name. */
+    CMDR_FAILURE_ARGUMENTS,   /* A wrong number of arguments. */
+    CMDR_FAILURE_ERROR,       /* A stage failed: status 1. */
+    CMDR_FAILURE_MISMATCH,    /* CMDR_MISMATCH reached the line. */
+    CMDR_FAILURE_INTERRUPTED  /* cmdr_interrupt was set. */
+} cmdr_failure_kind;
+
+/* Where a line failed: the innermost stage written in it that did, not one in
+ * the body of a def it calls. Lines and columns count from 1, columns in
+ * bytes, and the end is exclusive. In a script, they count from its start;
+ * start and end are always offsets into the pipeline. A line or column of 0 is
+ * unknown. */
+typedef struct {
+    cmdr_failure_kind kind;
+    int checked; /* The pipeline failed its check, so no stage of it ran. */
+    size_t start, end;
+    unsigned long line, column, end_line, end_column;
+    char command[64], usage[256]; /* Cut to fit; "" if unknown. */
+    char path[1024];              /* The script's, or an imported one's; else "". */
+} cmdr_failure;
+
+/* Copy this thread's last failure, whose message was *error, to *failure. Call
+ * it after cmdr_eval, cmdr_check_syntax, or a cmdr_session function that
+ * evaluates or checks fails. Return 0, or 1 if the failure was not in a line. */
+int cmdr_last_failure(cmdr_failure *failure);
+
 /* Call a block with argv bound to its parameters; omitted trailing
  * parameters take their defaults. Its commands resolve where it was written,
  * not in the caller. */
@@ -196,7 +237,7 @@ int cmdr_print(const cmdr_value *value, FILE *out);
 /* Append line, n bytes, to the pipeline being read, after a newline if the
  * text so far lacks one. Return 1 if the pipeline continues: its last token is
  * '|', a block or sub-pipeline is open outside quotes, or the line is blank or
- * a comment inside a continuation and was skipped. */
+ * a comment inside a continuation and became an empty line. */
 int cmdr_join(char **pipeline, size_t *used, const char *line, size_t n);
 
 /* A token of cmdr source, as cmdr_scan reports it. A parameter's default is
@@ -287,12 +328,25 @@ int cmdr_session_prelude(cmdr_session *session, char **error);
 __attribute__((visibility("hidden")))
 #endif
 void cmdr_unshare(cmdr_value *value);
+/* Fail if command would reject a block it is given for its parameter count.
+ * An argument unknown until the line runs is none. */
+#ifdef __GNUC__
+__attribute__((visibility("hidden")))
+#endif
+int cmdr_check_bodies(const cmdr_command *command, size_t argc, const cmdr_value *argv,
+                      char **error);
 /* Check line as cmdr_eval does, then run only its bindings: def, as, and
  * session's import, from, and load. */
 #ifdef __GNUC__
 __attribute__((visibility("hidden")))
 #endif
 int cmdr_declare(const cmdr *repl, const void *session, const char *line, char **error);
+/* Place the last failure in the script path, whose failing pipeline starts at
+ * line first. in_line is 0 if the failure was not in evaluating it. */
+#ifdef __GNUC__
+__attribute__((visibility("hidden")))
+#endif
+void cmdr_place_failure(const char *path, unsigned long first, int in_line);
 #endif
 
 #endif

@@ -12,4 +12,4 @@ def main-cancel { (a) agent.cancel $(cli-id $a) }
 def main-wait { (a) agent.cli-args $a 2 | rest | agent.wait | unlines }
 list start status log result cancel wait | as run-commands "Commands on detached runs"
 
-script-args | agent.cli-args 1 | with { (a) first $a | if { (c) run-commands | any { equals $c } } { (c) list $a | map $(concat main- $c) | concat } else { (_) agent.cli $a } }
+script-args | agent.cli-args 1 | let a | first $a | if { (c) $run-commands | any { equals $c } } { (c) list $a | map $(concat main- $c) | concat } else { (_) agent.cli $a }

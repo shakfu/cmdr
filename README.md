@@ -20,7 +20,9 @@ Pipelines look like Unix pipes. They differ in five ways:
 
 - Blocks, `{ (a b) ... }`, pass code as values, with lexical scope and captured values. `each`, `keep`, `fold`, `try`, and `retry` take blocks, so loops and error handling stay inside the pipeline.
 
-- Syntax, command names, references, and argument counts are checked before any stage runs. A typo fails the line before an earlier stage writes a file. The exception is `map`'s COMMAND inside a block, looked up when `map` runs.
+- Syntax, command names, references, and argument counts, a block's included, are checked before any stage runs. A typo fails the line before an earlier stage writes a file. The exceptions are `map`'s COMMAND inside a block, looked up when `map` runs, and a block passed as a value.
+
+- `--errors json` reports each failure's kind, position, command, and usage, so a program or coding agent can correct its line.
 
 - Predicates mismatch rather than fail. A test composes mid-pipeline, and `if`, `keep`, and `or` tell a mismatch from an error. A Unix exit status conflates the two.
 
@@ -66,7 +68,7 @@ cmdr> add 2 3 | mul 4 | sub 1
 19
 ```
 
-Syntax, command names, and argument counts are checked for the whole pipeline before any command runs. How many arguments a block receives is checked when the command that calls it runs. Effects from earlier stages remain if a later stage fails.
+Syntax, command names, and argument counts are checked for the whole pipeline before any command runs. That includes how many a block written in the line receives: `text x | write f | each { (a b) concat $a $b }` writes nothing. A block passed as a value, such as a def's `$b`, is checked when the command that calls it runs. Effects from earlier stages remain if a later stage fails.
 
 List commands accept lists or newline-separated text; in text, a final newline ends the last item. `sort`, `sort-n`, `uniq`, `head`, `tail`, `filter`, and `keep` return text for text input and lists for lists, so `read app.log | filter ERROR | upper` works. `lines`, `split`, `map`, `each`, `list`, and `files` return lists. Text commands reject lists; use `map` per item or `join` first.
 
@@ -203,15 +205,15 @@ cmdr> hz | mul 2
 
 - A module exports a binding as MODULE.NAME.
 
-**`let VALUE NAME`** names a value inside one pipeline or block. It returns VALUE, so the next stage receives it, and later stages, nested blocks, and `$(...)` refer to `$NAME`:
+**`let VALUE NAME`** names a value inside one pipeline or block. Later stages, nested blocks, and `$(...)` refer to `$NAME`:
 
 ```text
-cmdr> def average { (xs) count $xs | let n | $xs | sum | div $n }
+cmdr> def average { (xs) count $xs | let n | sum $xs | div $n }
 cmdr> list 3 4 | average
 3.5
 ```
 
-- To start from another value after `let`, use a value stage, as `$xs` is here.
+- `let` passes nothing on. The next stage receives only the arguments written in it, as the first stage does: `let 10 a | add 2 3 | mul $a` gives `50`. To carry on with VALUE, write `let n | $n | ...`.
 
 - NAME must be used, and is unknown outside its pipeline or block. `as` names a value for later lines.
 
@@ -508,7 +510,7 @@ These are the primitives, in [src/primitives.c](src/primitives.c). The prelude d
 | `for VALUE BLOCK [ARG ...]` | Call a block per item for its effects; no value |
 | `keep VALUE BLOCK [ARG ...]` | Keep items whose block holds |
 | `not VALUE BLOCK [ARG ...]` | Return VALUE if the block mismatches |
-| `let VALUE NAME` | Return VALUE, and name it for the rest of the pipeline or block |
+| `let VALUE NAME` | Name VALUE for the rest of the pipeline or block, passing nothing on |
 | `with VALUE BLOCK [ARG ...]` | Call a block with VALUE |
 | `fold VALUE INIT BLOCK [ARG ...]` | Combine items left to right; the block takes the result so far and the item |
 | `repeat N BLOCK [ARG ...]` | Call a block N times with only ARGs; list the results |
@@ -595,12 +597,36 @@ Syntax highlighting for Vim, Sublime Text, VS Code, Helix, and Zed is in [editor
 | `cmdr --check FILE ...` | Checks each FILE's syntax, names, and argument counts, as running it would, without running it. Follows `import`, `from`, and `load`, whose names must be literal; a computed one is an error. Names that an `import` inside a block binds are unknown to it. Exits 1 if any FILE fails |
 | `cmdr --fmt [--flat] [--check \| -w] [FILE ...]` | Prints each FILE formatted, or stdin with no FILE or `-`. Multiline by default; `--flat` puts each pipeline on one line and moves its comments above it. `-w` rewrites changed files; `--check` lists them and exits 1. Refuses a file with a syntax error |
 | `cmdr --user ...` | The REPL, `-c`, FILE, or `--check`, with `~/.cmdr/prelude.cmdr` in place of the standard prelude; an error if the file is missing |
-| `cmdr --trace ...` | The REPL, `-c`, or FILE, printing each command to stderr as `+ COMMAND ARGS`, then `= RESULT`, with long values cut. Arguments may hold secrets. It comes after `--user` |
+| `cmdr --trace ...` | The REPL, `-c`, or FILE, printing each command to stderr as `+ COMMAND ARGS`, then `= RESULT`, with long values cut. Arguments may hold secrets. |
+| `cmdr --errors json ...` | The REPL, `-c`, FILE, or `--check`, with each error as a JSON object; see [JSON errors](#json-errors) |
 | `cmdr --version` | Prints the version |
 
-Options come before FILE. `--user` and `--fmt` must be the first argument.
+Options come before FILE, in any order. `--fmt` must be the first argument.
 
 Errors go to stderr. The exit status is 0 if every line succeeded, 1 if any failed, 2 for a usage error, or `exit`'s STATUS. Ctrl-C while a line runs stops it, and cmdr exits by SIGINT, so a calling shell stops too. A running program gets SIGTERM, then SIGKILL a second later, so one that ignores SIGINT does not outlive cmdr. SIGTERM to cmdr does the same, and cmdr exits by SIGTERM.
+
+#### JSON errors
+
+`--errors json` writes one object per failure to stderr, one per line:
+
+```text
+$ cmdr --errors json -c 'text x | write f | take'
+{"kind": "arguments", "message": "usage: take TEXT N", "phase": "check", "line": 1, "column": 20, "end_line": 1, "end_column": 24, "command": "take", "usage": "take TEXT N"}
+```
+
+| Key | Value |
+|-|-|
+| `kind` | `syntax`, `name`, `arguments`, `error`, `mismatch`, or `interrupted` |
+| `message` | The text form's message, without its `cmdr: PATH:LINE: ` |
+| `phase` | `check`: no stage of the pipeline ran. `run`: earlier stages may have had effects |
+| `file` | The script, or the one it imports or loads that failed. Absent for `-c` and stdin |
+| `line`, `column`, `end_line`, `end_column` | The word or stage at fault. They count from 1, columns in bytes, and the end is exclusive |
+| `command`, `usage` | The command at fault, and its usage |
+
+- A key whose value is unknown is absent.
+- A stage inside a block is reported in place of the stage that called the block. A stage in a def's body is not: the call is reported.
+- Pipelines before the failing one have run, whatever its `phase`.
+- Programs that cmdr runs, and `--trace`, also write to stderr. Skip lines that are not such objects.
 
 ## Extending cmdr
 
@@ -680,6 +706,8 @@ cmdr_session_close(session);
 
 - `.args = CMDR_ARGS(MIN, MAX)` declares how many arguments the command takes, with `CMDR_ANY` for no maximum, so a wrong count fails before the line runs. Without it, only `.run` can check.
 
+- `.body = CMDR_BODY(AT, COUNT)` says that argument AT, from 0, is a block that receives COUNT values and then the arguments after it. A block written there with other parameters fails before the line runs.
+
 - `.text = 1` guarantees text arguments, and `.user` is passed to `.run`.
 
 - A command with `.value` in place of `.run` is a constant, as `as` makes: calling it returns the value, and `$NAME` refers to it.
@@ -713,6 +741,8 @@ cmdr_session_close(session);
 - `cmdr_set_trace` calls a function around each command, for a log or an audit trail.
 
 - `cmdr_session_check` checks a script as `cmdr --check` does.
+
+- `cmdr_last_failure` describes the last failed line: its kind, position, command, and usage, and whether any stage ran, as `--errors json` prints.
 
 - `cmdr_check_syntax` checks a pipeline's syntax without resolving names; [docs/grammar.ebnf](docs/grammar.ebnf) lists what it checks. `cmdr_format` returns source in the multiline or flat layout of `cmdr --fmt`; a host that generates cmdr can emit flat lines and format them for people.
 

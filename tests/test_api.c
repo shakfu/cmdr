@@ -537,7 +537,7 @@ static void joining(void)
     CHECK(cmdr_join(&pipeline, &used, "  | upper $(", 12));
     CHECK(cmdr_join(&pipeline, &used, "    text b", 10));
     CHECK(!cmdr_join(&pipeline, &used, ") }\n", 4));
-    CHECK(!strcmp(pipeline, "each { (x)\n  text $x\n  | upper $(\n    text b\n) }\n"));
+    CHECK(!strcmp(pipeline, "each { (x)\n\n  text $x\n  | upper $(\n    text b\n) }\n"));
     used = 0;
     CHECK(!cmdr_join(&pipeline, &used, "each { text \"a\n", 15));
     used = 0;
@@ -567,6 +567,57 @@ static void syntax_and_format(void)
     free(error);
 }
 
+/* A host command that takes a block, and one that evaluates a line. */
+static int nested(const cmdr *repl, void *user, size_t argc, const cmdr_value *argv,
+                  cmdr_value *result, char **error)
+{
+    (void)user;
+    (void)argc;
+    return cmdr_eval(repl, cmdr_text_of(&argv[0]), result, error);
+}
+
+static void failures(void)
+{
+    static const cmdr_command commands[] = {
+        {.name = "pair", .usage = "pair VALUE BLOCK", .run = bang, .args = CMDR_ARGS(2, 2), .body = CMDR_BODY(1, 2)},
+        {.name = "eval", .run = nested, .args = CMDR_ARGS(1, 1), .text = 1},
+    };
+    const cmdr table = {commands, 2, &cmdr_primitives};
+    static const struct {
+        const char *line;
+        cmdr_failure_kind kind;
+        int checked;
+        size_t start, end;
+        unsigned long at, column;
+        const char *command, *usage;
+    } cases[] = {
+        {"text a | pair { upper }", CMDR_FAILURE_ARGUMENTS, 1, 9, 23, 1, 10, "pair", "pair VALUE BLOCK"},
+        {"text a |\n  uper", CMDR_FAILURE_NAME, 1, 11, 15, 2, 3, "uper", ""},
+        {"text a | {", CMDR_FAILURE_SYNTAX, 1, 9, 10, 1, 10, "", ""},
+        {"text a | with {\n  equals b }", CMDR_FAILURE_MISMATCH, 0, 18, 26, 2, 3, "equals", "equals TEXT EXPECTED"},
+        /* Positions in a line that a command evaluates are not in the outer one. */
+        {"text uper | eval", CMDR_FAILURE_ERROR, 0, 12, 16, 1, 13, "eval", "eval"},
+        /* A failure try recovered from is not the line's. */
+        {"try { () fail a } b | sub 1", CMDR_FAILURE_ERROR, 0, 22, 27, 1, 23, "sub", "sub A B"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        cmdr_value value;
+        char *error;
+        cmdr_failure f;
+        CHECK(cmdr_eval(&table, cases[i].line, &value, &error));
+        CHECK(!cmdr_last_failure(&f));
+        CHECK(f.kind == cases[i].kind && f.checked == cases[i].checked);
+        CHECK(f.start == cases[i].start && f.end == cases[i].end);
+        CHECK(f.line == cases[i].at && f.column == cases[i].column);
+        CHECK(!strcmp(f.command, cases[i].command) && !strcmp(f.usage, cases[i].usage));
+        CHECK(!f.path[0]);
+        free(error);
+        CHECK(!cmdr_eval(&table, "text a", &value, &error));
+        CHECK(cmdr_last_failure(&f));
+        cmdr_free(&value);
+    }
+}
+
 int main(void)
 {
     host_commands();
@@ -585,6 +636,7 @@ int main(void)
     scanning();
     joining();
     syntax_and_format();
+    failures();
     puts("test_api: ok");
     return 0;
 }

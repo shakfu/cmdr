@@ -20,6 +20,8 @@ What cmdr promises across 1.x releases.
 
 - **Command status.** 0 is a result, 1 an error, 2 a mismatch (`CMDR_MISMATCH`).
 
+- **JSON errors.** Each key of `--errors json` keeps its name and meaning, and each `kind` its name. A minor release may add keys and kinds, and may narrow a position. `message` may be reworded.
+
 - **Process exit.** 0 if every line succeeded, 1 if any failed, 2 for a usage error, or the STATUS given to `exit`. cmdr exits by SIGINT or SIGTERM when it receives one.
 
 - **`import`.** The search order in [README.md](../README.md#modules), and `import`, `from`, and `as` semantics.

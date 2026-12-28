@@ -38,10 +38,10 @@
 
 - Embedding: `cmdr_command` has `.args`, the argument counts a command takes. A command without it is checked only when it runs, so existing tables compile unchanged. A field over reading the counts from `.usage`, which is documentation. Extensions that check regexes can call `cmdr_check_regex`.
 
-- `let VALUE NAME` names a value for the rest of its pipeline or block, so a block needs no nested `with`. It returns VALUE rather than nothing, so `|` still passes each result on. An unused NAME is an error.
+- `let VALUE NAME` names a value for the rest of its pipeline or block, so a block needs no nested `with`. It passes nothing on, as `as` returns nothing, so the next stage starts with only its written arguments. Passing VALUE on would add it silently to a command that takes any number of arguments: `let 10 a | add 2 3` would give 15. An unused NAME is an error.
 
   ```text
-  def average { (xs) count $xs | let n | $xs | sum | div $n }
+  def average { (xs) count $xs | let n | sum $xs | div $n }
   ```
 
 - `for LIST BLOCK` calls a block for its effects and returns nothing, where `each` fails if a call returns no value.
@@ -56,7 +56,19 @@
 
 - `fs.write-atomic`, `time.parse`, `time.parse-utc`, `num.pow`, `num.sqrt`, `num.round NUMBER DIGITS`, `dict.map`, `dict.get` with several KEYs, and `json.load`, which converts JSON at every level.
 
+- `--errors json` and `cmdr_last_failure`: each failure's kind, position, command, and usage, and whether any stage of its pipeline ran. A host or coding agent had to parse messages, and a script's named only the line its pipeline started on. A def's failure is placed at the call, not in its body, since the caller wrote the call. The C API copies a per-thread record over adding a parameter to `cmdr_eval`, so existing hosts compile unchanged.
+
+  ```text
+  cmdr --errors json -c 'text x | write f | take'
+  ```
+
+- Embedding: `.body = CMDR_BODY(AT, COUNT)` in `cmdr_command` declares where a command takes a block and how many values it gives it, so its lines get the check below.
+
 ### Changed
+
+- A block written in a line with parameters its command does not supply fails before any stage runs. `text x | write f | each { (a b) concat $a $b }` wrote `f`, then failed. So does text where a command needs a block. A wrong count inside a block fails the whole line, where an enclosing `try` caught it.
+
+- `--user`, `--trace`, and `--errors json` come in any order.
 
 - Copies of a list or dict share its items, and appending to the newest copy happens in place. `fold` with `push` and `count $xs` inside a loop copied the list each time: 8,000 items took 0.9 s and 1.7 s, and now take under 30 ms. Sharing over borrowing arguments in each command, which would not have fixed `push`.
 

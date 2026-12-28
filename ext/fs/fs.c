@@ -672,9 +672,9 @@ static const cmdr_command commands[] = {
     TEXT("remove-tree", "remove-tree PATH", 1, 1, "Delete PATH and everything below it", remove_tree_command),
     {.name = "write-atomic", .usage = "write-atomic VALUE PATH", .args = CMDR_ARGS(2, 2),
      .docstring = "Replace a file by a rename, so it is never partly written; return VALUE", .run = write_atomic_command},
-    {.name = "each-line", .usage = "each-line PATH BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY),
+    {.name = "each-line", .usage = "each-line PATH BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 1),
      .docstring = "Call a block per line of a file; list the results, dropping mismatches", .run = each_line_command},
-    {.name = "fold-lines", .usage = "fold-lines PATH INIT BLOCK [ARG ...]", .args = CMDR_ARGS(3, CMDR_ANY),
+    {.name = "fold-lines", .usage = "fold-lines PATH INIT BLOCK [ARG ...]", .args = CMDR_ARGS(3, CMDR_ANY), .body = CMDR_BODY(2, 2),
      .docstring = "Combine a file's lines, left to right", .run = fold_lines_command},
 };
 const cmdr cmdr_ext_fs = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

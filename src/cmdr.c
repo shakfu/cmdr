@@ -19,6 +19,97 @@ static _Thread_local unsigned call_depth;
 /* Block bodies running since this thread's current cmdr_eval began. */
 static _Thread_local unsigned block_depth;
 
+/* The failure being recorded on this thread. Compiling sets its position
+ * before each check, so the last one stands. A running stage sets it when it
+ * fails, unless a stage inside it, from the same line, already has. */
+static _Thread_local struct {
+    cmdr_failure out;
+    const char *command; /* The failed stage's, until finish_line copies it. */
+    int located;         /* A stage in progress has recorded its failure. */
+    uint64_t line;       /* The line being compiled or run; 0 for none. */
+} failure;
+/* Numbers lines across threads, since a def may outlive its line's thread. */
+static _Atomic uint64_t lines_begun;
+
+static void failing_at(cmdr_failure_kind kind, size_t start, size_t end)
+{
+    failure.out.kind = kind;
+    failure.out.start = start;
+    failure.out.end = end;
+    failure.out.command[0] = failure.out.usage[0] = failure.out.path[0] = '\0';
+    failure.command = NULL;
+}
+
+static void failing_command(const char *name, const char *usage)
+{
+    snprintf(failure.out.command, sizeof(failure.out.command), "%s", name);
+    snprintf(failure.out.usage, sizeof(failure.out.usage), "%s", usage ? usage : "");
+}
+
+/* Start a line, returning the one it interrupts, for finish_line. */
+static uint64_t begin_line(void)
+{
+    uint64_t outer = failure.line;
+    failure.line = atomic_fetch_add(&lines_begun, 1) + 1;
+    return outer;
+}
+
+static void position(const char *text, size_t offset, unsigned long *line, unsigned long *column)
+{
+    *line = *column = 1;
+    for (size_t i = 0; i < offset && text[i]; ++i) {
+        if (text[i] == '\n') ++*line, *column = 1;
+        else ++*column;
+    }
+}
+
+/* Complete the record of the line text, which ended with status. */
+static void finish_line(const cmdr *repl, const char *text, int status, int checked, uint64_t outer)
+{
+    cmdr_failure *f = &failure.out;
+    if (!status) {
+        f->kind = 0;
+    } else {
+        /* A path means an imported or loaded script placed it. */
+        if (!f->path[0]) {
+            if (failure.command) {
+                const cmdr_command *c = cmdr_find(repl, failure.command);
+                failing_command(failure.command, !c ? NULL : c->usage ? c->usage : c->name);
+            }
+            position(text, f->start, &f->line, &f->column);
+            position(text, f->end, &f->end_line, &f->end_column);
+        }
+        if (cmdr_interrupted()) f->kind = CMDR_FAILURE_INTERRUPTED;
+        else if (!checked && f->kind >= CMDR_FAILURE_ERROR)
+            f->kind = status == CMDR_MISMATCH ? CMDR_FAILURE_MISMATCH : CMDR_FAILURE_ERROR;
+        f->checked = checked;
+    }
+    failure.command = NULL;
+    failure.line = outer;
+    failure.located = 0; /* Its offsets are not into the outer line. */
+}
+
+void cmdr_place_failure(const char *path, unsigned long first, int in_line)
+{
+    cmdr_failure *f = &failure.out;
+    if (!in_line || !f->kind) {
+        *f = (cmdr_failure){.kind = CMDR_FAILURE_ERROR, .line = 1, .end_line = 1};
+        f->path[0] = '\0';
+    }
+    if (!f->path[0]) {
+        snprintf(f->path, sizeof(f->path), "%s", path);
+        f->line += first - 1;
+        f->end_line += first - 1;
+    }
+    failure.located = 1;
+}
+
+int cmdr_last_failure(cmdr_failure *out)
+{
+    *out = failure.out;
+    return !out->kind;
+}
+
 static void (*out_of_memory)(void *data, size_t size);
 static void *out_of_memory_data;
 
@@ -385,18 +476,20 @@ typedef struct {
     cmdr_code *code; /* The block, compiled. */
     int sub;         /* text is the source of a $( ... ) sub-pipeline. */
     struct program *pipeline; /* The sub-pipeline, compiled. */
+    size_t start, end; /* Its place in the line. */
 } word;
 
 typedef struct {
     word *words;
     size_t count;
-    int let; /* Its result also becomes the value of the name let declares. */
+    int let; /* Its result becomes the value of the name let declares, not the next stage's input. */
 } stage;
 
 typedef struct program {
     stage *stages;
     size_t count;
     size_t lets; /* Stages with let set. */
+    uint64_t line; /* The line it was written in; see failure. */
 } program;
 
 /* A compiled block, shared by every value made from it. */
@@ -624,10 +717,11 @@ static int check_reference(const char *s, size_t n, char **error)
 
 /* Parse the whole pipeline before performing any effects. A newline must be
  * next to '|' or the body's ends, so a missing '|' is an error, not an
- * argument; see docs/dev/multiline-blocks.md. */
-static int parse(const char *line, program *pg, char **error)
+ * argument; see docs/dev/multiline-blocks.md. base is line's place in the
+ * whole line. */
+static int parse(const char *line, size_t base, program *pg, char **error)
 {
-    *pg = (program){.stages = cmdr_realloc(NULL, 1, sizeof(stage)), .count = 1};
+    *pg = (program){.stages = cmdr_realloc(NULL, 1, sizeof(stage)), .count = 1, .line = failure.line};
     pg->stages[0] = (stage){0};
     size_t n = strlen(line), i = 0;
     int line_start = 1, newline = 0, after_lexeme = 0;
@@ -642,6 +736,7 @@ static int parse(const char *line, program *pg, char **error)
             continue;
         }
         line_start = 0;
+        failing_at(CMDR_FAILURE_SYNTAX, base + i, base + i + 1);
         if (line[i] == '|') {
             if (!s->count) { cmdr_error(error, "expected a command before '|'"); goto fail; }
             pg->stages = cmdr_realloc(pg->stages, pg->count + 1, sizeof(stage));
@@ -658,6 +753,7 @@ static int parse(const char *line, program *pg, char **error)
         after_lexeme = 1;
         char *text = NULL;
         lexeme lx = read_lexeme(line, i, n, &text, NULL);
+        failure.out.end = base + lx.end;
         word w = {0};
         if (lx.problem) {
             free(text);
@@ -677,6 +773,8 @@ static int parse(const char *line, program *pg, char **error)
                            .block = lx.kind == LEX_BLOCK, .sub = lx.kind == LEX_SUB};
             }
         }
+        w.start = base + i;
+        w.end = base + lx.end;
         s->words = cmdr_realloc(s->words, s->count + 1, sizeof(word));
         s->words[s->count++] = w;
         i = lx.end;
@@ -779,19 +877,59 @@ const cmdr_command *cmdr_find(const cmdr *repl, const char *name)
     return NULL;
 }
 
+/* Stage i receives the value of the stage before it. */
+static int fed(const program *pg, size_t i)
+{
+    return i && !pg->stages[i - 1].let;
+}
+
 static int value_stage(const stage *s)
 {
     return s->count == 1 && s->words[0].ref;
 }
 
+/* A stage's own errors point at all of it. */
+static void failing_stage(cmdr_failure_kind kind, const stage *s)
+{
+    failing_at(kind, s->words[0].start, s->words[s->count - 1].end);
+}
+
 /* Names visible to a body, innermost last; a name's index is its slot. */
 typedef struct {
-    char **names;
-    int *used;
+    char *name;
+    int used;
+    size_t start; /* Its place in the line. */
+} variable;
+
+typedef struct {
+    variable *names;
     size_t count;
 } scope;
 
-static int compile_body(const cmdr *repl, const char *line, scope *sc, program *pg,
+static void push_name(scope *sc, const char *name, size_t n, int used, size_t start)
+{
+    sc->names = cmdr_realloc(sc->names, sc->count + 1, sizeof(*sc->names));
+    sc->names[sc->count++] = (variable){cmdr_strndup(name, n), used, start};
+}
+
+static void pop_names(scope *sc, size_t count)
+{
+    while (sc->count > count) free(sc->names[--sc->count].name);
+}
+
+/* The first name from outer that nothing refers to, or NULL. */
+static const variable *unused_name(const scope *sc, size_t outer)
+{
+    for (size_t k = outer; k < sc->count; ++k)
+        if (!sc->names[k].used) {
+            failing_at(CMDR_FAILURE_NAME, sc->names[k].start,
+                       sc->names[k].start + strlen(sc->names[k].name));
+            return &sc->names[k];
+        }
+    return NULL;
+}
+
+static int compile_body(const cmdr *repl, const char *line, size_t base, scope *sc, program *pg,
                         char **error);
 static size_t min_arity(const cmdr_code *code);
 static size_t max_arity(const cmdr_code *code);
@@ -812,6 +950,25 @@ static int check_count(const cmdr_command *command, size_t n, char **error)
         : cmdr_error(error, "usage: %s", command->usage ? command->usage : command->name);
 }
 
+/* Fail if the command at word at would call a block written in the stage with a
+ * count it does not take. before is how many values precede the words. */
+static int check_bodies(const cmdr_command *command, const stage *s, size_t at, size_t before,
+                        char **error)
+{
+    if (!command->body.checked) return 0;
+    size_t argc = before;
+    cmdr_value *argv = cmdr_realloc(NULL, before + s->count, sizeof(*argv));
+    for (size_t i = 0; i < before; ++i) argv[i] = (cmdr_value){0};
+    for (size_t k = at + 1; k < s->count; ++k) {
+        const word *w = &s->words[k];
+        argv[argc++] = w->ref || w->sub ? (cmdr_value){0}
+            : (cmdr_value){.kind = w->block ? CMDR_BLOCK : CMDR_TEXT, .text = w->text, .code = w->code};
+    }
+    int status = cmdr_check_bodies(command, argc, argv, error);
+    free(argv);
+    return status;
+}
+
 /* Check the count of each stage of a compiled body and its sub-pipelines;
  * nested blocks were checked when they compiled. input is set if the first
  * stage receives a value. */
@@ -821,9 +978,15 @@ static int check_counts(const cmdr *repl, const program *pg, int input, char **e
         const stage *s = &pg->stages[i];
         for (size_t k = 0; k < s->count; ++k)
             if (s->words[k].sub && check_counts(repl, s->words[k].pipeline, 0, error)) return 1;
-        if (s->count && !value_stage(s)
-            && check_count(cmdr_find(repl, s->words[0].text), s->count - 1 + (size_t)(i || input), error))
+        if (!s->count || value_stage(s)) continue;
+        const cmdr_command *command = cmdr_find(repl, s->words[0].text);
+        size_t piped = i ? (size_t)fed(pg, i) : (size_t)input;
+        failing_stage(CMDR_FAILURE_ARGUMENTS, s);
+        if (check_count(command, s->count - 1 + piped, error)
+            || check_bodies(command, s, 0, piped, error)) {
+            failing_command(command->name, command->usage);
             return 1;
+        }
     }
     return 0;
 }
@@ -841,8 +1004,8 @@ static size_t default_length(const char *p, int *empty)
 /* Compile block source: "(a b=1)" parameters, appended to sc while the body
  * compiles, then a pipeline. Defaults are literal and trail the required
  * parameters; the first parameter has none. See docs/dev/defaults.md. */
-static int compile_block(const cmdr *repl, const char *text, scope *sc, cmdr_code **out,
-                         char **error)
+static int compile_block(const cmdr *repl, const char *text, size_t base, scope *sc,
+                         cmdr_code **out, char **error)
 {
     cmdr_code *code = cmdr_realloc(NULL, 1, sizeof(*code));
     *code = (cmdr_code){.refs = 1, .scope = repl};
@@ -855,6 +1018,9 @@ static int compile_block(const cmdr *repl, const char *text, scope *sc, cmdr_cod
         for (++p;;) {
             while (isspace((unsigned char)*p)) ++p;
             if (*p == ')') { ++p; break; }
+            size_t start = base + (size_t)(p - text), length = 0;
+            while (!param_end(p + length)) ++length;
+            failing_at(CMDR_FAILURE_SYNTAX, start, start + length);
             /* _ takes an argument the block ignores: exempt from the unused
              * check, and never referenced, so it may repeat. */
             if (*p == '_' && (p[1] == '=' || param_end(p + 1))) {
@@ -866,10 +1032,7 @@ static int compile_block(const cmdr *repl, const char *text, scope *sc, cmdr_cod
                     status = cmdr_error(error, "parameter _ has no default but follows one that does");
                     break;
                 }
-                sc->names = cmdr_realloc(sc->names, sc->count + 1, sizeof(*sc->names));
-                sc->used = cmdr_realloc(sc->used, sc->count + 1, sizeof(*sc->used));
-                sc->used[sc->count] = 1;
-                sc->names[sc->count++] = cmdr_strndup("_", 1);
+                push_name(sc, "_", 1, 1, start);
                 ++code->required;
                 ++code->params;
                 ++p;
@@ -901,15 +1064,12 @@ static int compile_block(const cmdr *repl, const char *text, scope *sc, cmdr_cod
                 break;
             }
             size_t k = outer;
-            while (k < sc->count && (strlen(sc->names[k]) != n || strncmp(sc->names[k], p, n))) ++k;
+            while (k < sc->count && (strlen(sc->names[k].name) != n || strncmp(sc->names[k].name, p, n))) ++k;
             if (k < sc->count) {
                 status = cmdr_error(error, "parameter $%.*s is declared twice", (int)n, p);
                 break;
             }
-            sc->names = cmdr_realloc(sc->names, sc->count + 1, sizeof(*sc->names));
-            sc->used = cmdr_realloc(sc->used, sc->count + 1, sizeof(*sc->used));
-            sc->used[sc->count] = 0;
-            sc->names[sc->count++] = cmdr_strndup(p, n);
+            push_name(sc, p, n, 0, start);
             if (has_default) {
                 size_t k = code->params - code->required;
                 code->defaults = cmdr_realloc(code->defaults, k + 1, sizeof(*code->defaults));
@@ -921,29 +1081,32 @@ static int compile_block(const cmdr *repl, const char *text, scope *sc, cmdr_cod
             p = end;
         }
     }
-    if (!status) status = compile_body(repl, p, sc, &code->body, error);
+    if (!status) status = compile_body(repl, p, base + (size_t)(p - text), sc, &code->body, error);
     /* A binding made while a block runs would outlive the call, so names are
      * bound only by top-level lines. */
     for (size_t i = 0; !status && repl && i < code->body.count; ++i) {
         const stage *s = &code->body.stages[i];
         const cmdr_command *c = s->count && !s->words[0].ref ? cmdr_find(repl, s->words[0].text) : NULL;
-        if (c && c->run && (!strcmp(c->name, "as") || !strcmp(c->name, "def")))
+        if (c && c->run && (!strcmp(c->name, "as") || !strcmp(c->name, "def"))) {
+            failing_stage(CMDR_FAILURE_NAME, s);
+            failing_command(c->name, c->usage);
             status = cmdr_error(error, "%s cannot run inside a block; bind names at the top level",
                                 c->name);
+        }
     }
     /* An unused parameter would never receive its argument, since only
      * { ... } pipes its input. */
-    for (size_t i = outer; !status && repl && i < sc->count; ++i)
-        if (!sc->used[i]) {
-            status = cmdr_error(error, "parameter $%s is never used", sc->names[i]);
-            dispose(&code->body);
-        }
+    const variable *unused = !status && repl ? unused_name(sc, outer) : NULL;
+    if (unused) {
+        status = cmdr_error(error, "parameter $%s is never used", unused->name);
+        dispose(&code->body);
+    }
     /* After the unused check, whose error explains { (s) upper } better. */
     if (!status && repl && check_counts(repl, &code->body, !code->declared, error)) {
         status = 1;
         dispose(&code->body);
     }
-    while (sc->count > outer) free(sc->names[--sc->count]);
+    pop_names(sc, outer);
     if (status) {
         free_defaults(code);
         free(code);
@@ -956,10 +1119,10 @@ static int compile_block(const cmdr *repl, const char *text, scope *sc, cmdr_cod
 /* Parse line, resolve references to slots, compile nested blocks, and check
  * command names, so errors precede any effects. With repl NULL, check syntax
  * only: names are not resolved. */
-static int compile_body(const cmdr *repl, const char *line, scope *sc, program *pg,
+static int compile_body(const cmdr *repl, const char *line, size_t base, scope *sc, program *pg,
                         char **error)
 {
-    if (parse(line, pg, error)) return 1;
+    if (parse(line, base, pg, error)) return 1;
     size_t outer = sc->count; /* A let's name is visible to the stages after it. */
     const cmdr_command *let = cmdr_find(&cmdr_pure, "let");
     for (size_t i = 0; i < pg->count; ++i) {
@@ -967,7 +1130,8 @@ static int compile_body(const cmdr *repl, const char *line, scope *sc, program *
         for (size_t j = 0; j < s->count; ++j) {
             word *w = &s->words[j];
             size_t k = sc->count;
-            while (w->ref && k && strcmp(sc->names[k - 1], w->text)) --k;
+            if (w->ref) failing_at(CMDR_FAILURE_NAME, w->start, w->end);
+            while (w->ref && k && strcmp(sc->names[k - 1].name, w->text)) --k;
             if (w->ref && !k && !repl) {
                 /* Syntax only. */
             } else if (w->ref && !k) {
@@ -983,16 +1147,17 @@ static int compile_body(const cmdr *repl, const char *line, scope *sc, program *
                     goto fail;
                 }
             } else if (w->ref) {
-                sc->used[w->slot = k - 1] = 1;
+                sc->names[w->slot = k - 1].used = 1;
             }
-            if (w->block && compile_block(repl, w->text, sc, &w->code, error)) goto fail;
+            if (w->block && compile_block(repl, w->text, w->start + 1, sc, &w->code, error)) goto fail;
             if (w->sub) {
                 /* In the enclosing scope, so $name means what it does beside it. */
                 w->pipeline = cmdr_realloc(NULL, 1, sizeof(*w->pipeline));
-                int failed = compile_body(repl, w->text, sc, w->pipeline, error);
+                int failed = compile_body(repl, w->text, w->start + 2, sc, w->pipeline, error);
                 /* Blank or only comments. */
                 if (!failed && !w->pipeline->stages[0].count) {
                     dispose(w->pipeline);
+                    failing_at(CMDR_FAILURE_SYNTAX, w->start, w->end);
                     failed = cmdr_error(error, "empty sub-pipeline $()");
                 }
                 if (failed) {
@@ -1003,39 +1168,40 @@ static int compile_body(const cmdr *repl, const char *line, scope *sc, program *
             }
         }
         if (!s->count || value_stage(s)) continue;
+        failing_at(CMDR_FAILURE_SYNTAX, s->words[0].start, s->words[0].end);
         if (s->words[0].ref || s->words[0].block || s->words[0].sub) {
             cmdr_error(error, "command name cannot be a %s", s->words[0].ref ? "reference"
                        : s->words[0].block ? "block" : "sub-pipeline; write the pipeline itself");
             goto fail;
         }
         if (repl && !cmdr_find(repl, s->words[0].text)) {
+            failure.out.kind = CMDR_FAILURE_NAME;
+            failing_command(s->words[0].text, NULL);
             cmdr_error(error, "unknown command: %s", s->words[0].text);
             goto fail;
         }
         /* let NAME, or let VALUE NAME; check_counts rejects other counts. */
         if (repl && s->count > 1 && cmdr_find(repl, s->words[0].text) == let) {
             const word *w = &s->words[s->count - 1];
+            failing_at(CMDR_FAILURE_SYNTAX, w->start, w->end);
             if (w->ref || w->block || w->sub || !*w->text || identifier(w->text) != strlen(w->text)) {
                 cmdr_error(error, "let: NAME must be a plain name");
                 goto fail;
             }
-            sc->names = cmdr_realloc(sc->names, sc->count + 1, sizeof(*sc->names));
-            sc->used = cmdr_realloc(sc->used, sc->count + 1, sizeof(*sc->used));
-            sc->used[sc->count] = 0;
-            sc->names[sc->count++] = cmdr_strndup(w->text, strlen(w->text));
+            push_name(sc, w->text, strlen(w->text), 0, w->start);
             s->let = 1;
             ++pg->lets;
         }
     }
-    for (size_t k = outer; k < sc->count; ++k)
-        if (!sc->used[k]) {
-            cmdr_error(error, "let: $%s is never used", sc->names[k]);
-            goto fail;
-        }
-    while (sc->count > outer) free(sc->names[--sc->count]);
+    const variable *unused = unused_name(sc, outer);
+    if (unused) {
+        cmdr_error(error, "let: $%s is never used", unused->name);
+        goto fail;
+    }
+    pop_names(sc, outer);
     return 0;
 fail:
-    while (sc->count > outer) free(sc->names[--sc->count]);
+    pop_names(sc, outer);
     dispose(pg);
     return 1;
 }
@@ -1064,6 +1230,16 @@ static void frame(const cmdr *repl, const char *name, size_t argc, const cmdr_va
     *error = b.data;
 }
 
+/* Record the failure of pg's stage s, unless a stage inside it did or it is
+ * from an earlier line, as a def's body is. */
+static void locate(const program *pg, const stage *s)
+{
+    if (failure.located || pg->line != failure.line) return;
+    failing_stage(CMDR_FAILURE_ERROR, s);
+    if (!s->words[0].ref) failure.command = s->words[0].text;
+    failure.located = 1;
+}
+
 /* Run pg with input, which may be NULL, and env, the values of its scope's
  * names. Blocks it makes capture env. name labels a defined command's errors;
  * NULL otherwise. line is set for a line's own stages. */
@@ -1086,18 +1262,21 @@ static int evaluate(const cmdr *repl, const program *pg, const char *name, int l
     int status = have ? cmdr_clone(input, result, error) : 0;
     for (size_t i = 0; !status && i < pg->count && pg->stages[i].count; ++i) {
         const stage *s = &pg->stages[i];
+        failure.located = 0;
         /* Value stages call nothing, so cmdr_call's check would not run. */
-        if (cmdr_interrupted()) { status = cmdr_error(error, "interrupted"); break; }
-        if (value_stage(s)) {
+        if (cmdr_interrupted()) status = cmdr_error(error, "interrupted");
+        if (!status && value_stage(s)) {
             cmdr_free(result);
             const word *w = &s->words[0];
             status = cmdr_clone(w->constant ? w->constant : &env[w->slot], result, error);
             have = 1;
-            continue;
+            if (!status) continue;
         }
         int piped = have;
-        if (piped && result->kind == CMDR_NONE) {
+        if (!status && piped && result->kind == CMDR_NONE)
             status = cmdr_error(error, "command '%s' received no pipeline value", s->words[0].text);
+        if (status) {
+            locate(pg, s);
             break;
         }
         size_t n = s->count - 1 + (size_t)piped, at = 0;
@@ -1134,14 +1313,20 @@ static int evaluate(const cmdr *repl, const program *pg, const char *name, int l
             status = cmdr_call(repl, s->words[0].text, n, argv, &next, error);
             if (trace) trace(trace_data, call_depth, s->words[0].text, n, argv, &next, status);
             if (status == CMDR_MISMATCH && line) frame(repl, s->words[0].text, n, argv, error);
+            if (!status) failure.located = 0; /* It recovered from any failure inside. */
         }
+        if (status) locate(pg, s);
         while (nsubs) cmdr_free(&subs[--nsubs]);
         free(subs);
         free(argv);
         cmdr_free(result);
         *result = next;
         have = 1;
-        if (!status && s->let && !(status = cmdr_clone(result, &bound[envc], error))) ++envc;
+        if (!status && s->let) { /* The next stage starts without input, as the first does. */
+            bound[envc++] = *result;
+            *result = (cmdr_value){0};
+            have = 0;
+        }
         if (status && name) { /* Name the defined command, giving a call chain. */
             char *inner = *error;
             cmdr_error(error, "%s: %s", name, inner ? inner : "command failed");
@@ -1164,16 +1349,24 @@ static int check_map(const cmdr *repl, const program *pg, char **error)
         const stage *s = &pg->stages[i];
         for (size_t k = 0; k < s->count; ++k)
             if (s->words[k].sub && check_map(repl, s->words[k].pipeline, error)) return 1;
-        size_t at = i ? 1 : 2;
+        size_t at = fed(pg, i) ? 1 : 2;
         if (!s->count || s->words[0].ref || strcmp(s->words[0].text, "map")
             || cmdr_find(repl, "map") != map || at >= s->count)
             continue;
         const word *w = &s->words[at];
         if (w->ref || w->block || w->sub) continue;
         const cmdr_command *command = cmdr_find(repl, w->text);
-        if (!command) return cmdr_error(error, "unknown command: %s", w->text);
+        if (!command) {
+            failing_at(CMDR_FAILURE_NAME, w->start, w->end);
+            failing_command(w->text, NULL);
+            return cmdr_error(error, "unknown command: %s", w->text);
+        }
         /* It gets an item, then the words after it. */
-        if (check_count(command, s->count - at, error)) return 1;
+        failing_stage(CMDR_FAILURE_ARGUMENTS, s);
+        if (check_count(command, s->count - at, error) || check_bodies(command, s, at, 1, error)) {
+            failing_command(command->name, command->usage);
+            return 1;
+        }
     }
     return 0;
 }
@@ -1183,9 +1376,8 @@ static int compile_line(const cmdr *repl, const char *line, program *pg, char **
 {
     *error = NULL;
     scope sc = {0};
-    int failed = compile_body(repl, line, &sc, pg, error);
+    int failed = compile_body(repl, line, 0, &sc, pg, error);
     free(sc.names);
-    free(sc.used); /* compile_block grew it. */
     if (!failed && repl && (check_counts(repl, pg, 0, error) || check_map(repl, pg, error))) {
         dispose(pg);
         return 1;
@@ -1205,12 +1397,16 @@ static int declare(const cmdr *repl, const void *session, const program *pg, cha
         const char *name = c->name;
         int as = !strcmp(name, "as"), def = !strcmp(name, "def");
         /* as VALUE NAME and def NAME BLOCK; DOC is not evaluated. */
-        size_t first = as && !i ? 2 : 1, last = as ? first : def ? 1 : s->count - 1;
-        int literal = as || !i;
+        size_t first = as && !fed(pg, i) ? 2 : 1, last = as ? first : def ? 1 : s->count - 1;
+        int literal = as || !fed(pg, i);
         for (size_t k = first; k <= last; ++k)
             if (s->words[k].ref || s->words[k].sub || s->words[k].block) literal = 0;
         if (!literal && (as || def)) continue;
-        if (!literal) return cmdr_error(error, "%s: cannot check a computed argument", name);
+        failure.located = 0;
+        if (!literal) {
+            locate(pg, s);
+            return cmdr_error(error, "%s: cannot check a computed argument", name);
+        }
         cmdr_value *argv = cmdr_realloc(NULL, s->count, sizeof(*argv)), result;
         size_t n = 0;
         if (as) argv[n++] = (cmdr_value){.kind = CMDR_TEXT, .text = ""};
@@ -1222,7 +1418,10 @@ static int declare(const cmdr *repl, const void *session, const program *pg, cha
         int status = cmdr_call(repl, name, n, argv, &result, error);
         cmdr_free(&result);
         free(argv);
-        if (status) return status;
+        if (status) {
+            locate(pg, s);
+            return status;
+        }
     }
     return 0;
 }
@@ -1230,9 +1429,11 @@ static int declare(const cmdr *repl, const void *session, const program *pg, cha
 int cmdr_declare(const cmdr *repl, const void *session, const char *line, char **error)
 {
     program pg;
-    if (compile_line(repl, line, &pg, error)) return 1;
-    int status = declare(repl, session, &pg, error);
-    dispose(&pg);
+    uint64_t outer = begin_line();
+    int status = compile_line(repl, line, &pg, error), compiled = !status;
+    if (compiled) status = declare(repl, session, &pg, error);
+    finish_line(repl, line, status, 1, outer);
+    if (compiled) dispose(&pg);
     return status;
 }
 
@@ -1240,12 +1441,17 @@ int cmdr_eval(const cmdr *repl, const char *line, cmdr_value *result, char **err
 {
     *result = (cmdr_value){0};
     program pg;
-    if (compile_line(repl, line, &pg, error)) return 1;
+    uint64_t outer_line = begin_line();
+    if (compile_line(repl, line, &pg, error)) {
+        finish_line(repl, line, 1, 1, outer_line);
+        return 1;
+    }
     /* A line, such as a module's run by import from a block, binds at its own top level. */
     unsigned outer = block_depth;
     block_depth = 0;
     int status = evaluate(repl, &pg, NULL, 1, NULL, NULL, 0, result, error);
     block_depth = outer;
+    finish_line(repl, line, status, 0, outer_line);
     dispose(&pg);
     return status;
 }
@@ -1253,7 +1459,9 @@ int cmdr_eval(const cmdr *repl, const char *line, cmdr_value *result, char **err
 int cmdr_check_syntax(const char *line, char **error)
 {
     program pg;
+    uint64_t outer = begin_line();
     int failed = compile_line(NULL, line, &pg, error);
+    finish_line(NULL, line, failed, 1, outer);
     if (!failed) dispose(&pg);
     return failed;
 }

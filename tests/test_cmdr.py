@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import signal
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
 import sys
@@ -186,7 +187,7 @@ class Commands(unittest.TestCase):
             ("try { text x } ok", 'try: block takes 1 argument, got 0'),
             # Naming the item as the fallback stops it being piped; arity
             # reports the missing input instead of returning the fallback.
-            ("list 1 x | each { (n) try { add 1 } $n }", 'each item 1: try: block takes 1 argument, got 0'),
+            ("list 1 x | each { (n) try { add 1 } $n }", 'cmdr: try: block takes 1 argument, got 0'),
             ("list a | each { try { unknown } x }", 'unknown command: unknown'),
             ("text x | try upper y", 'try: expected a block'),
         ]
@@ -318,7 +319,7 @@ class Commands(unittest.TestCase):
             ('list a | keep nonempty', 'keep: expected a block'),
             ('text a | not { bogus }', 'unknown command: bogus'),
             # Errors below the top-level body are errors too, not false.
-            ("list a | keep { not equals a }", 'keep item 1: not: expected a block'),
+            ("list a | keep { not equals a }", 'cmdr: not: expected a block'),
             ("list a | keep { read }", 'keep item 1: read a'),
             ("text a | not { try { bogus } x }", 'unknown command: bogus'),
             ("list a | each { text a | }", "expected a command after '|'"),
@@ -673,6 +674,39 @@ class Commands(unittest.TestCase):
                                   f'text x | write {quote(path)} | {tail}', error=error)
                     self.assertFalse(path.exists())
         self.run_line('def f { (a) upper $a b }', error='usage: upper TEXT')
+        one, two = 'block takes 1 argument, got 2', 'block takes 2 arguments, got 1'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'out'
+            for tail, error in [
+                ('each { (a b) concat $a $b }', f'each: {two}'), ('each { (a) $a } y', f'each: {one}'),
+                ('keep { (a b) concat $a $b }', f'keep: {two}'), ('for { (a b) concat $a $b }', f'for: {two}'),
+                ('not { (a b) equals $a $b }', f'not: {two}'), ('with { (a b) concat $a $b }', f'with: {two}'),
+                ('fold 0 { (a) $a }', f'fold: {one}'), ('each upper', 'each: expected a block'),
+                ('with { (_) repeat 3 { (a) $a } }', 'repeat: block takes 1 argument, got 0'),
+                ('with { (_) retry 3 every 1 { (a) $a } }', 'retry: block takes 1 argument, got 0'),
+                ('try { () text a } b', 'try: block takes 0 arguments, got 1'),
+                ('try { upper } { (a b) concat $a $b }', f'try: {two}'),
+                ('or { equals a } { () text a }', 'or: block takes 0 arguments, got 1'),
+                ('check { () text a } b', 'check: block takes 0 arguments, got 1'),
+                ('if { equals a } { () text a }', 'if: block takes 0 arguments, got 1'),
+                ('if { equals a } { (a) $a } else { (a b) concat $a $b }', f'if: {two}'),
+                ('with { (_) if { () text a } { (b) $b } }', 'if: block takes 1 argument, got 0'),
+                ('map with { (a b) concat $a $b }', f'with: {two}'),
+                ('concat $(list a | each { (a b) concat $a $b })', f'each: {two}'),
+                ('every { (a b) concat $a $b }', f'every: {two}'),
+                ('lists.sort-by { (a b) concat $a $b }', f'lists.sort-by: {two}'),
+                ('lists.accumulate { (a) $a }', f'lists.accumulate: {one}'),
+                ('dict.map { (a) $a }', f'dict.map: {one}'),
+                ('fs.each-line { (a b) concat $a $b }', f'fs.each-line: {two}'),
+                ('fs.fold-lines 0 { (a) $a }', f'fs.fold-lines: {one}'),
+            ]:
+                with self.subTest(tail=tail):
+                    self.run_line('import fs\nimport dict\nimport lists\nfrom lists import sort-by as every\n'
+                                  f'text x | write {quote(path)} | {tail}', error=error)
+                    self.assertFalse(path.exists())
+        # A block that arrives as a value is checked when the command runs.
+        self.run_line('def twice { (x b) with $x $b | with $b }\ntwice a { (p q) concat $p $q }', error=f'with: {two}')
+        self.run_line('text a | if { equals a } $(text x)', error='if: expected a block for THEN')
         # A first value stage replaces the input, so the next stage is piped.
         self.run_line('text a | each { (x) $x | upper }', 'A\n')
 
@@ -697,16 +731,25 @@ class Commands(unittest.TestCase):
 
     def test_let(self):
         cases = [
-            ('list 3 4 | let xs | count | let n | $xs | sum | div $n', '3.5\n'),
-            ('let 5 n | add $n', '10\n'),
+            ('list 3 4 | let xs | count $xs | let n | sum $xs | div $n', '3.5\n'),
+            ('let 5 n | add $n $n', '10\n'),
+            # let passes nothing on: the next stage has only its own arguments.
+            ('let 10 a | add 2 3 | mul $a', '50\n'),
+            ('text a | let x | list b | push $x | join ,', 'b,a\n'),
+            ('text a | let x | $x | concat b', 'ab\n'),
+            ('text a | with { let x | list | push $x | count }', '1\n'),
+            ('let a x | map $(list b c) concat $x | join ,', 'ba,ca\n'),
+            ('let a x | let b y | concat $x $y', 'ab\n'),
+            ('def two { () text 2 }\nlet 1 x | two | add $x', '3\n'),
+            ('let a x | as $x y\ny', 'a\n'),
             # Visible in nested blocks and $(...), which may hold a let too.
-            ('list 1 2 | each { let n | mul 10 | let m | text $(text $n | let k | concat $k) $m } | join ,',
-             '10 11 10,20 22 20\n'),
-            ('text a | let x | with { (y) list $y | each { (z) concat $x $y $z } }', 'aaa\n'),
+            ('list 1 2 | each { let n | mul $n 10 | let m | text $(text $n | let k | concat $k $k) $m } | join ,',
+             '11 10,22 20\n'),
+            ('text a | let x | with $x { (y) list $y | each { (z) concat $x $y $z } }', 'aaa\n'),
             # The latest let of a name wins, and hides a parameter.
-            ('text a | with { (x) upper $x | let x | concat $x }', 'AA\n'),
+            ('text a | with { (x) upper $x | let x | concat $x $x }', 'AA\n'),
             # A block that captured a let outlives it.
-            ('def later { (v) $v | let kept | list | push $kept | with { (l) each $l { (i) concat $i $kept } } }\nlater b', 'bb\nbb\n'),
+            ('def later { (v) $v | let kept | list $kept $kept | with { (l) each $l { (i) concat $i $kept } } }\nlater b', 'bb\nbb\n'),
         ]
         for source, expected in cases:
             with self.subTest(source=source):
@@ -720,6 +763,10 @@ class Commands(unittest.TestCase):
                 (f'write a {out} | let $(text x)', 'let: NAME must be a plain name'),
                 (f'write a {out} | let _ | upper', 'let: NAME must be a plain name'),
                 (f'write a {out} | let', 'usage: let VALUE NAME'),
+                # The next stage's count excludes let's value.
+                (f'write a {out} | text b | let x | upper | concat $x', 'usage: upper'),
+                (f'let b x | map $(write a {out}) uper $x', 'unknown command: uper'),
+                (f'write a {out} | text b | let x | each {{ concat $x }}', 'usage: each'),
             ]:
                 with self.subTest(source=source):
                     self.run_line(source, error=error)
@@ -810,6 +857,7 @@ class Commands(unittest.TestCase):
                 return result.returncode, result.stderr
         ok = [
             'text a | write out\nrun touch ran\nexit 3\n',
+            'let 1 x | as $x y\ntext $y\n',
             'read missing | as x "doc"\nas 1 y\nlist $x $y | count\n',
             'def f { (a b=1) text $a $b } $(read missing)\nf x\n',
             'import fs as g\nfrom re import split as cut\nfiles | map g.size\ncut a b\n',
@@ -835,6 +883,63 @@ class Commands(unittest.TestCase):
         self.assertIn('lib.cmdr:2: unknown command: uper', stderr)
         self.assertEqual(self.run_input('', '--check').returncode, 2)
         self.assertEqual(self.run_input('', '--check', 'no-such-file').returncode, 1)
+
+    def test_errors_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files = {'lib': 'text a\n\nuper b\n', 'bad': 'text ok | as x\nimport lib\n', 'nul': 'text a\n\0\n',
+                     'run': 'def f { (a) upper $a | equals X }\nlist a |\n  # note\n\n  each { (x)\n    f $x\n  }\n'}
+            for name, text in files.items():
+                (Path(directory) / f'{name}.cmdr').write_text(text)
+
+            def errors(*args, stdin='', code=1):
+                result = subprocess.run([str(BINARY), '--errors', 'json', *args], cwd=directory, input=stdin,
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, code, result.stderr)
+                return [json.loads(line) for line in result.stderr.splitlines()]
+
+            def place(e):
+                return e.get('file', '').split('/')[-1], e.get('line'), e.get('column'), e.get('end_line'), e.get('end_column')
+
+            for line, kind, phase, start, end, command, usage in [
+                ('text a | uper b', 'name', 'check', 10, 14, 'uper', None),
+                ('map a uper', 'name', 'check', 7, 11, 'uper', None),
+                ('text a | with { text $y }', 'name', 'check', 22, 24, None, None),
+                ('text a | with { (y) text b }', 'name', 'check', 18, 19, None, None),
+                ('text a | let y', 'name', 'check', 14, 15, None, None),
+                ('text a | take', 'arguments', 'check', 10, 14, 'take', 'take TEXT N'),
+                ('text $(text a | take)', 'arguments', 'check', 17, 21, 'take', 'take TEXT N'),
+                ('text a | each { (a b) concat $a $b }', 'arguments', 'check', 10, 37, 'each',
+                 'each LIST_OR_LINES BLOCK [ARG ...]'),
+                ('text "a', 'syntax', 'check', 6, 8, None, None),
+                ('text a |', 'syntax', 'check', 8, 9, None, None),
+                ('with a { (b=) $b }', 'syntax', 'check', 11, 13, None, None),
+                ('list 1 a | each { (x) sub 3 $x }', 'error', 'run', 23, 31, 'sub', 'sub A B'),
+                ('text a | equals b', 'mismatch', 'run', 10, 18, 'equals', 'equals TEXT EXPECTED'),
+                ('try { () fail a } { (e) fail $e }', 'error', 'run', 25, 32, 'fail', 'fail MESSAGE'),
+            ]:
+                with self.subTest(line=line):
+                    [e] = errors('-c', 'text ok\n' + line)
+                    self.assertEqual((e['kind'], e['phase'], place(e)), (kind, phase, ('', 2, start, 2, end)))
+                    self.assertEqual((e.get('command'), e.get('usage')), (command, usage))
+                    self.assertTrue(e['message'])
+            # The call is reported, not the def's body, at its line past a comment.
+            [e] = errors('run.cmdr')
+            self.assertEqual((e['message'], place(e), e['command']),
+                             ('each item 1: f: equals: A differs from X', ('run.cmdr', 6, 5, 6, 9), 'f'))
+            # An imported script's error is placed in that script.
+            for args, phase in [(['bad.cmdr'], 'run'), (['--check', 'bad.cmdr'], 'check')]:
+                [e] = errors(*args)
+                self.assertEqual((e['kind'], e['phase'], place(e)), ('name', phase, ('lib.cmdr', 3, 1, 3, 5)))
+            [e] = errors('nul.cmdr')
+            self.assertEqual((e['kind'], e['message'], place(e)), ('error', 'NUL byte', ('nul.cmdr', 2, None, None, None)))
+            [e] = errors('absent.cmdr')
+            self.assertEqual((e['kind'], place(e)), ('error', ('absent.cmdr', None, None, None, None)))
+            self.assertEqual([(e['message'], e['line']) for e in errors(stdin='fail a\n\nfail "\\"\t"\n')],
+                             [('a', 1), ('"\t', 3)])
+            [e] = errors('-c', 'run printf "\\\\377" | fail')
+            self.assertEqual(e['message'], '\ufffd')
+            self.assertEqual(errors('-c', 'text a', code=0), [])
+        self.assertEqual(self.run_input('', '--errors', 'xml').returncode, 2)
 
     def test_check_repository(self):
         scripts = [p for d in ['ext', 'examples/agent'] for p in sorted((ROOT / d).glob('**/*.cmdr'))
@@ -951,7 +1056,7 @@ class Commands(unittest.TestCase):
             self.assertIn('missing', missing.stderr)
         usage = subprocess.run([str(BINARY), '-x'], capture_output=True, text=True, timeout=20)
         self.assertEqual(usage.returncode, 2)
-        self.assertIn('usage: cmdr [--user] [--trace] [-c PIPELINE | FILE [ARG ...]]', usage.stderr)
+        self.assertIn('usage: cmdr [--user] [--trace] [--errors json] [-c PIPELINE | FILE [ARG ...]]', usage.stderr)
         usage = subprocess.run([str(BINARY), '-c', 'text x', 'extra'], capture_output=True,
                                text=True, timeout=20)
         self.assertEqual(usage.returncode, 2)
@@ -2118,7 +2223,7 @@ class Commands(unittest.TestCase):
             ('list a | each { (s m=!) text $s $m } x y\n', 'each: block takes 1 to 2 arguments, got 3'),
             # E2 still fails: a required parameter without input is an error, not a fallback.
             ('list 1 x | each { (n) try { (a b=1) add $a $b } $n }\n',
-             'each item 1: try: block takes 1 to 2 arguments, got 0'),
+             'cmdr: try: block takes 1 to 2 arguments, got 0'),
             ('list a | each { (a b=1 c) text $a $b $c }\n', 'parameter $c has no default but follows one that does'),
             ('list a | each { (a=1) text $a }\n', 'parameter $a: the first parameter cannot have a default'),
             ('text 1 | try { (a=1 b=2) text $a $b } no\n', 'parameter $a: the first parameter cannot have a default'),
@@ -2240,8 +2345,7 @@ class Commands(unittest.TestCase):
             return [''.join(classes[a:a + len(line)]) for a, line in zip(starts, source.splitlines())]
 
         def vim_classes(path, directory):
-            out = Path(directory) / 'groups'
-            out.unlink(missing_ok=True)
+            out = Path(directory) / f'{path.stem}.groups'
             dump = ('for l in range(1, line("$")) | call writefile([join(map(range(1, col([l, "$"]) - 1),'
                     ' {_, c -> synIDattr(synID(g:l, c, 1), "name")}), " ")], "' + str(out) + '", "a") | endfor')
             subprocess.run(['vim', '-Nu', 'NONE', '-es', '-i', 'NONE',
@@ -2254,7 +2358,8 @@ class Commands(unittest.TestCase):
                             for ch, g in zip(line, row)) for line, row in zip(lines, rows)]
 
         checked = []
-        with tempfile.TemporaryDirectory() as directory:
+        # Each case is its own process, so run a few at once.
+        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(4) as pool:
             paths = []
             for i, (ok, name, source) in enumerate(cases):
                 path = Path(directory) / f'{i:02}.cmdr'
@@ -2272,16 +2377,20 @@ class Commands(unittest.TestCase):
                 result = subprocess.run(['tree-sitter', 'parse', '-p', str(grammar), '-q',
                                          *map(str, paths)], capture_output=True, text=True, timeout=120)
                 failed = {line.split('\t')[0] for line in result.stdout.splitlines() if '\t' in line}
+                got = {path: pool.submit(tree_sitter_classes, path, source)
+                       for (ok, _, source), path in zip(cases, paths) if ok and str(path) not in failed}
                 for (ok, name, source), path, w in zip(cases, paths, want):
                     with self.subTest(tool='tree-sitter', case=name):
                         self.assertEqual(str(path) not in failed, ok)
-                    if ok and str(path) not in failed:
-                        compare('tree-sitter', name, source, tree_sitter_classes(path, source), w)
+                    if path in got:
+                        compare('tree-sitter', name, source, got[path].result(), w)
             if shutil.which('vim'):
                 checked.append('vim')
+                got = {path: pool.submit(vim_classes, path, directory)
+                       for (ok, _, _), path in zip(cases, paths) if ok}
                 for (ok, name, source), path, w in zip(cases, paths, want):
-                    if ok:
-                        compare('vim', name, source, vim_classes(path, directory), w)
+                    if path in got:
+                        compare('vim', name, source, got[path].result(), w)
         if not checked:
             self.skipTest('neither tree-sitter nor vim found')
 
@@ -2678,7 +2787,7 @@ class Commands(unittest.TestCase):
     def test_editor_bindings(self):
         # Names that as binds are bold magenta where bound and where used.
         with tempfile.TemporaryDirectory() as home:
-            keys = [b"text 440 | as hz\r", b"as 5 five\r", b"hz | mul 2\r",
+            keys = [b"text 440 | as hz\r", b"as 5 five\r", b"hz | mul 2\r", b"let 5 n | as $n six\r",
                     b"def as { (x y) text $x $y }\r", b"text a | as b\r", b"quit\r"]
             code, out = self.pty_session(keys, home)
             self.assertEqual(code, 0, out)
@@ -2686,6 +2795,7 @@ class Commands(unittest.TestCase):
             self.assertIn(b"\na b\r\n", out)
             self.assertIn(b"as\x1b[0m \x1b[1;35mhz", out)           # Piped: NAME is the first argument.
             self.assertIn(b"as\x1b[0m 5 \x1b[1;35mfive", out)       # Direct: NAME is the second.
+            self.assertIn(b" \x1b[1;35msix", out)                   # Direct after let, which passes nothing on.
             self.assertIn(b"\x1b[1;35mhz\x1b[0m \x1b[33m|", out)    # A use.
             self.assertNotIn(b"\x1b[1;35mb", out)                    # A def that shadows as binds nothing.
 
