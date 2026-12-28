@@ -20,6 +20,7 @@ Test, inspect, list, create, copy, move, and delete paths.
 | `fs.remove PATH` | Delete a file, link, or empty directory, and return PATH. |
 | `fs.move SOURCE DESTINATION` | Rename SOURCE, and return DESTINATION. |
 | `fs.remove-tree PATH` | Delete PATH and everything below it, as `rm -r` does, and return PATH. |
+| `fs.write-atomic VALUE PATH` | Write VALUE as `write` does, to a new file that then replaces PATH, and return VALUE. |
 | `fs.each-line PATH BLOCK [ARG ...]` | Call BLOCK with each line of the file at PATH, then ARGs, and list the results. A line where BLOCK mismatches is dropped, so one pass both filters and maps. |
 | `fs.fold-lines PATH INIT BLOCK [ARG ...]` | Combine the file's lines as `fold` combines items: BLOCK takes the result so far, a line, then ARGs. A mismatch is an error. |
 
@@ -51,6 +52,8 @@ The predicates fail with an error, not a mismatch, when PATH cannot be checked, 
 `fs.remove-tree` never follows a link: a link is removed, not what it points to, even written as `link/`. It opens each directory without following links, so a directory swapped for a link mid-removal is not entered. It refuses `/` and a path ending in `.` or `..`. A failure stops it partway, with the failing path in the message. `rm -rf` ignores a missing PATH; `fs.remove-tree` fails, as Python's `shutil.rmtree` does, so test with `fs.exists` first.
 
 `fs.copy` follows Python's `shutil.copytree(src, dst, symlinks=True)`: links are copied as links, and an existing DESTINATION is an error, where `cp -R` would copy into it. Permission bits are copied, less the umask; owners and times are not. A directory cannot be copied into itself. Devices, FIFOs, and sockets are errors. A failure leaves a partial copy.
+
+`fs.write-atomic` leaves PATH's old contents if the write fails or cmdr is killed, where `write` empties the file first. It keeps an existing file's permissions, but not its owner or hard links, and replaces a link's target, not the link. PATH must be a regular file or absent. A kill may leave `PATH.PID-N.tmp`.
 
 `fs.walk` skips entries removed during the walk, as `fs.dirs` does. With `fs.is-file`, `fs.is-dir`, and `fs.is-link`, it replaces `find`. `fs.is-file` follows links, so `find src -type f` is `fs.walk src | keep { fs.is-file } | keep { not { fs.is-link } }`.
 

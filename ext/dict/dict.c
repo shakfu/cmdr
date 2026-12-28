@@ -75,12 +75,48 @@ COMMAND(from_items_command)
 
 COMMAND(get_command)
 {
-    if (argc != 2) return cmdr_error(error, "usage: dict.get DICT KEY");
-    if (require_dict("dict.get", &argv[0], error) || require_key("dict.get", &argv[1], error))
-        return 1;
-    const cmdr_value *v = cmdr_dict_get(&argv[0], cmdr_text_of(&argv[1]));
-    if (!v) return cmdr_error(error, "dict.get: no key %s", cmdr_text_of(&argv[1])), CMDR_MISMATCH;
+    if (argc < 2) return cmdr_error(error, "usage: dict.get DICT KEY [KEY ...]");
+    const cmdr_value *v = &argv[0];
+    for (size_t i = 1; i < argc; ++i) {
+        if (require_dict("dict.get", v, error) || require_key("dict.get", &argv[i], error)) return 1;
+        v = cmdr_dict_get(v, cmdr_text_of(&argv[i]));
+        if (!v) return cmdr_error(error, "dict.get: no key %s", cmdr_text_of(&argv[i])), CMDR_MISMATCH;
+    }
     return cmdr_clone(v, result, error);
+}
+
+/* DICT with each value replaced by BLOCK's result for KEY VALUE ARGs. */
+COMMAND(map_command)
+{
+    if (argc < 2) return cmdr_error(error, "usage: dict.map DICT BLOCK [ARG ...]");
+    if (require_dict("dict.map", &argv[0], error)) return 1;
+    if (cmdr_kind_of(&argv[1]) != CMDR_BLOCK) return cmdr_error(error, "dict.map: expected a block { ... }");
+    char *detail = NULL;
+    int status = 0;
+    if (cmdr_block_arity(&argv[1], argc, &detail)) status = cmdr_error(error, "dict.map: %s", detail);
+    free(detail);
+    if (status) return 1;
+    cmdr_value *args = cmdr_realloc(NULL, argc, sizeof(*args));
+    for (size_t i = 2; i < argc; ++i) args[i] = argv[i];
+    *result = cmdr_dict();
+    for (size_t i = 0; i < cmdr_count(&argv[0]) && !status; ++i) {
+        const char *key = cmdr_dict_key(&argv[0], i);
+        cmdr_value name = cmdr_text(key, strlen(key)), value;
+        args[0] = name;
+        args[1] = *cmdr_dict_value(&argv[0], i);
+        detail = NULL;
+        if (cmdr_run(&argv[1], argc, args, &value, &detail))
+            status = cmdr_error(error, "dict.map key %s: %s", key, detail);
+        else if (cmdr_kind_of(&value) == CMDR_NONE)
+            status = cmdr_error(error, "dict.map key %s: block returned no value", key);
+        else
+            cmdr_dict_put(result, key, value);
+        free(detail);
+        cmdr_free(&name);
+    }
+    free(args);
+    if (status) cmdr_free(result);
+    return status;
 }
 
 COMMAND(has_command)
@@ -175,18 +211,19 @@ COMMAND(count_command)
     return 0;
 }
 
-#define VALUE(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f}
+#define VALUE(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f}
 static const cmdr_command commands[] = {
-    VALUE("of", "of [KEY VALUE ...]", "Return a dict; a repeated KEY keeps its place and the last VALUE", of_command),
-    VALUE("from-items", "from-items LIST", "Return a dict of a list of KEY VALUE pairs", from_items_command),
-    VALUE("get", "get DICT KEY", "Return the value under KEY; a mismatch if there is none", get_command),
-    VALUE("has", "has DICT KEY", "Return DICT if it has KEY", has_command),
-    VALUE("set", "set DICT KEY VALUE [KEY VALUE ...]", "Return DICT with each KEY set to VALUE", set_command),
-    VALUE("unset", "unset DICT [KEY ...]", "Return DICT without the KEYs; a missing KEY is ignored", unset_command),
-    VALUE("merge", "merge DICT [DICT ...]", "Return the entries of each DICT; later ones win", merge_command),
-    VALUE("keys", "keys DICT", "List the keys, in order", keys_command),
-    VALUE("values", "values DICT", "List the values, in order", values_command),
-    VALUE("items", "items DICT", "List KEY VALUE pairs, in order", items_command),
-    VALUE("count", "count DICT", "Count entries", count_command),
+    VALUE("of", "of [KEY VALUE ...]", 0, CMDR_ANY, "Return a dict; a repeated KEY keeps its place and the last VALUE", of_command),
+    VALUE("from-items", "from-items LIST", 1, 1, "Return a dict of a list of KEY VALUE pairs", from_items_command),
+    VALUE("get", "get DICT KEY [KEY ...]", 2, CMDR_ANY, "Return the value under KEY, then under the next KEY in that; a mismatch if there is none", get_command),
+    VALUE("map", "map DICT BLOCK [ARG ...]", 2, CMDR_ANY, "Replace each value with BLOCK's result for KEY VALUE", map_command),
+    VALUE("has", "has DICT KEY", 2, 2, "Return DICT if it has KEY", has_command),
+    VALUE("set", "set DICT KEY VALUE [KEY VALUE ...]", 3, CMDR_ANY, "Return DICT with each KEY set to VALUE", set_command),
+    VALUE("unset", "unset DICT [KEY ...]", 1, CMDR_ANY, "Return DICT without the KEYs; a missing KEY is ignored", unset_command),
+    VALUE("merge", "merge DICT [DICT ...]", 1, CMDR_ANY, "Return the entries of each DICT; later ones win", merge_command),
+    VALUE("keys", "keys DICT", 1, 1, "List the keys, in order", keys_command),
+    VALUE("values", "values DICT", 1, 1, "List the values, in order", values_command),
+    VALUE("items", "items DICT", 1, 1, "List KEY VALUE pairs, in order", items_command),
+    VALUE("count", "count DICT", 1, 1, "Count entries", count_command),
 };
 const cmdr cmdr_ext_dict = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

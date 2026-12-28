@@ -683,6 +683,44 @@ COMMAND(to_dict_command)
     return status;
 }
 
+/* v as cmdr values; next bounds depth by DEPTH_LIMIT, which parse checked. */
+static int load(span v, cmdr_value *out, char **error)
+{
+    buffer b = {0};
+    const char *problem;
+    if (*v.at == '"') {
+        if (decode(v, 1, &b, &problem)) {
+            free(b.data);
+            return cmdr_error(error, "json.load: %s", problem);
+        }
+        *out = taken(&b);
+        return 0;
+    }
+    if (*v.at != '[' && *v.at != '{') { *out = slice(v); return 0; }
+    int object = *v.at == '{', status = 0;
+    *out = object ? cmdr_dict() : cmdr_list();
+    const char *p = v.at + 1;
+    span key, item;
+    while (!status && next(&p, object, &key, &item)) {
+        cmdr_value value;
+        if (object && decode(key, 1, &b, &problem)) status = cmdr_error(error, "json.load: %s", problem);
+        else if (load(item, &value, error)) status = 1;
+        else if (object) cmdr_dict_put(out, b.data, value);
+        else cmdr_push(out, value);
+    }
+    free(b.data);
+    if (status) cmdr_free(out);
+    return status;
+}
+
+COMMAND(load_command)
+{
+    if (argc < 1) return cmdr_error(error, "usage: json.load JSON [SEG ...]");
+    span v;
+    int status = at_path("json.load", argc, argv, &v, error);
+    return status ? status : load(v, result, error);
+}
+
 COMMAND(from_dict_command)
 {
     if (argc != 1 || cmdr_kind_of(&argv[0]) != CMDR_DICT)
@@ -810,24 +848,25 @@ COMMAND(format_command)
     return 0;
 }
 
-#define TEXT(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f, .text = 1}
+#define TEXT(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f, .text = 1}
 static const cmdr_command commands[] = {
-    TEXT("get", "get JSON [SEG ...]", "Return the value at the path, as JSON", get_command),
-    TEXT("text", "text JSON [SEG ...]", "Return the string at the path, decoded", text_command),
-    TEXT("type", "type JSON [SEG ...]", "Return object, array, string, number, bool, or null", type_command),
-    TEXT("keys", "keys JSON [SEG ...]", "List the object's keys, decoded, in order", keys_command),
-    TEXT("values", "values JSON [SEG ...]", "List the object's values or the array's items, as JSON", values_command),
-    TEXT("has", "has JSON [SEG ...]", "Return JSON if the path exists", has_command),
-    TEXT("valid", "valid TEXT", "Return TEXT if it is one valid JSON value", valid_command),
-    TEXT("str", "str TEXT", "Return TEXT as a JSON string", str_command),
-    {.name = "array", .usage = "array [JSON ...]",
+    TEXT("get", "get JSON [SEG ...]", 1, CMDR_ANY, "Return the value at the path, as JSON", get_command),
+    TEXT("text", "text JSON [SEG ...]", 1, CMDR_ANY, "Return the string at the path, decoded", text_command),
+    TEXT("type", "type JSON [SEG ...]", 1, CMDR_ANY, "Return object, array, string, number, bool, or null", type_command),
+    TEXT("keys", "keys JSON [SEG ...]", 1, CMDR_ANY, "List the object's keys, decoded, in order", keys_command),
+    TEXT("values", "values JSON [SEG ...]", 1, CMDR_ANY, "List the object's values or the array's items, as JSON", values_command),
+    TEXT("has", "has JSON [SEG ...]", 1, CMDR_ANY, "Return JSON if the path exists", has_command),
+    TEXT("valid", "valid TEXT", 1, 1, "Return TEXT if it is one valid JSON value", valid_command),
+    TEXT("str", "str TEXT", 1, 1, "Return TEXT as a JSON string", str_command),
+    {.name = "array", .usage = "array [JSON ...]", .args = CMDR_ARGS(0, CMDR_ANY),
      .docstring = "Return an array of the arguments; a list adds its items", .run = array_command},
-    TEXT("object", "object [KEY JSON ...]", "Return an object of keys and JSON values", object_command),
-    TEXT("strings", "strings [KEY TEXT ...]", "Return an object whose values are strings", strings_command),
-    TEXT("to-dict", "to-dict JSON [SEG ...]", "Return the object at the path as a dict of JSON values", to_dict_command),
-    {.name = "from-dict", .usage = "from-dict DICT",
+    TEXT("object", "object [KEY JSON ...]", 0, CMDR_ANY, "Return an object of keys and JSON values", object_command),
+    TEXT("strings", "strings [KEY TEXT ...]", 0, CMDR_ANY, "Return an object whose values are strings", strings_command),
+    TEXT("to-dict", "to-dict JSON [SEG ...]", 1, CMDR_ANY, "Return the object at the path as a dict of JSON values", to_dict_command),
+    TEXT("load", "load JSON [SEG ...]", 1, CMDR_ANY, "Return the value at the path as text, lists, and dicts, at every level", load_command),
+    {.name = "from-dict", .usage = "from-dict DICT", .args = CMDR_ARGS(1, 1),
      .docstring = "Return an object of a dict whose values are JSON", .run = from_dict_command},
-    TEXT("set", "set JSON SEG [SEG ...] VALUE", "Return JSON with VALUE at the path", set_command),
-    TEXT("format", "format JSON [INDENT]", "Reformat JSON, as Python's json.dumps", format_command),
+    TEXT("set", "set JSON SEG [SEG ...] VALUE", 3, CMDR_ANY, "Return JSON with VALUE at the path", set_command),
+    TEXT("format", "format JSON [INDENT]", 1, 2, "Reformat JSON, as Python's json.dumps", format_command),
 };
 const cmdr cmdr_ext_json = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

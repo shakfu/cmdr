@@ -839,19 +839,19 @@ COMMAND(euclid_command)
     return 0;
 }
 
-#define TEXT(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f, .text = 1}
+#define TEXT(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f, .text = 1}
 static const cmdr_command commands[] = {
-    TEXT("key", "key KEY", "Return KEY, a number or a name such as C4 or F#3, as 0 to 127",
+    TEXT("key", "key KEY", 1, 1, "Return KEY, a number or a name such as C4 or F#3, as 0 to 127",
          key_command),
-    TEXT("bjorklund", "bjorklund K N",
+    TEXT("bjorklund", "bjorklund K N", 2, 2,
          "List N steps, 1 on K of them spread evenly and 0 elsewhere", euclid_command),
-    TEXT("ports", "ports", "List MIDI output ports", ports_command),
-    {.name = "play", .usage = "play SCORE [BPM] [PORT]",
+    TEXT("ports", "ports", 0, 0, "List MIDI output ports", ports_command),
+    {.name = "play", .usage = "play SCORE [BPM] [PORT]", .args = CMDR_ARGS(1, 3),
      .docstring = "Play SCORE at BPM, default 120, on PORT, or the first output port; return SCORE",
      .run = play_command},
-    {.name = "write", .usage = "write SCORE PATH [BPM]",
+    {.name = "write", .usage = "write SCORE PATH [BPM]", .args = CMDR_ARGS(2, 3),
      .docstring = "Write SCORE to the MIDI file PATH at BPM, default 120; return PATH",
      .run = write_command},
-    TEXT("read", "read PATH", "List the items of the MIDI file PATH", read_command),
+    TEXT("read", "read PATH", 1, 1, "List the items of the MIDI file PATH", read_command),
 };
 const cmdr cmdr_ext_midi = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

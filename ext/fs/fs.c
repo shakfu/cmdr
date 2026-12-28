@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -614,28 +615,66 @@ COMMAND(fold_lines_command)
     return status;
 }
 
-#define TEXT(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f, .text = 1}
+/* Write VALUE to a new file beside PATH, then rename it over PATH, so PATH
+ * holds its old or new contents, never part of one. */
+COMMAND(write_atomic_command)
+{
+    static const char name[] = "fs.write-atomic";
+    if (argc != 2) return cmdr_error(error, "usage: %s VALUE PATH", name);
+    if (cmdr_kind_of(&argv[1]) != CMDR_TEXT) return cmdr_error(error, "%s: PATH must be text", name);
+    const char *path = cmdr_text_of(&argv[1]);
+    if (cmdr_renderable(&argv[0], error) || cmdr_clone(&argv[0], result, error)) return 1;
+    struct stat info;
+    int exists = !stat(path, &info);
+    if (exists && !S_ISREG(info.st_mode)) return cmdr_error(error, "%s %s: not a regular file", name, path);
+    char resolved[PATH_MAX]; /* Replace a link's target, not the link. */
+    if (exists && !realpath(path, resolved)) return cmdr_error(error, "%s %s: %s", name, path, strerror(errno));
+    const char *target = exists ? resolved : path;
+    char *temp = cmdr_realloc(NULL, strlen(target) + 48, 1);
+    int fd = -1;
+    for (unsigned i = 0; fd < 0 && i < 1000; ++i) { /* Not mkstemp: open applies the umask. */
+        sprintf(temp, "%s.%ld-%u.tmp", target, (long)getpid(), i);
+        fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+        if (fd < 0 && errno != EEXIST) break;
+    }
+    int failed = fd < 0, saved = errno;
+    if (!failed) {
+        FILE *out = fdopen(fd, "wb");
+        if (out) cmdr_render(&argv[0], out);
+        failed = !out || fflush(out) || ferror(out) || (exists && fchmod(fd, info.st_mode & 07777)) || fsync(fd);
+        saved = errno;
+        if ((out ? fclose(out) : close(fd)) && !failed) failed = 1, saved = errno;
+        if (!failed && rename(temp, target)) failed = 1, saved = errno;
+        if (failed) unlink(temp);
+    }
+    free(temp);
+    return failed ? cmdr_error(error, "%s %s: %s", name, path, strerror(saved)) : 0;
+}
+
+#define TEXT(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f, .text = 1}
 static const cmdr_command commands[] = {
-    TEXT("exists", "exists PATH", "Return PATH if it exists", exists_command),
-    TEXT("is-file", "is-file PATH", "Return PATH if it is a regular file", is_file_command),
-    TEXT("is-dir", "is-dir PATH", "Return PATH if it is a directory", is_dir_command),
-    TEXT("dirs", "dirs [DIRECTORY]", "List subdirectories, sorted by path", dirs_command),
-    TEXT("size", "size PATH", "Return the size in bytes", size_command),
-    TEXT("mtime", "mtime PATH", "Return the modification time, in epoch seconds", mtime_command),
-    TEXT("mkdir", "mkdir PATH", "Create a directory and its parents", mkdir_command),
-    TEXT("remove", "remove PATH", "Delete a file or empty directory", remove_command),
-    TEXT("move", "move SOURCE DESTINATION", "Rename, replacing DESTINATION", move_command),
-    TEXT("is-link", "is-link PATH", "Return PATH if it is a symbolic link", is_link_command),
-    TEXT("walk", "walk [DIRECTORY]", "List every path below DIRECTORY, sorted, not following links", walk_command),
-    TEXT("symlink", "symlink TARGET PATH", "Create a symbolic link at PATH to TARGET", symlink_command),
-    TEXT("realpath", "realpath PATH", "Return the absolute path, with links resolved", realpath_command),
-    TEXT("temp-file", "temp-file [TEMPLATE]", "Create a new empty file; return its path", temp_file_command),
-    TEXT("temp-dir", "temp-dir [TEMPLATE]", "Create a new directory; return its path", temp_dir_command),
-    TEXT("copy", "copy SOURCE DESTINATION", "Copy a file, link, or tree to a new DESTINATION", copy_command),
-    TEXT("remove-tree", "remove-tree PATH", "Delete PATH and everything below it", remove_tree_command),
-    {.name = "each-line", .usage = "each-line PATH BLOCK [ARG ...]",
+    TEXT("exists", "exists PATH", 1, 1, "Return PATH if it exists", exists_command),
+    TEXT("is-file", "is-file PATH", 1, 1, "Return PATH if it is a regular file", is_file_command),
+    TEXT("is-dir", "is-dir PATH", 1, 1, "Return PATH if it is a directory", is_dir_command),
+    TEXT("dirs", "dirs [DIRECTORY]", 0, 1, "List subdirectories, sorted by path", dirs_command),
+    TEXT("size", "size PATH", 1, 1, "Return the size in bytes", size_command),
+    TEXT("mtime", "mtime PATH", 1, 1, "Return the modification time, in epoch seconds", mtime_command),
+    TEXT("mkdir", "mkdir PATH", 1, 1, "Create a directory and its parents", mkdir_command),
+    TEXT("remove", "remove PATH", 1, 1, "Delete a file or empty directory", remove_command),
+    TEXT("move", "move SOURCE DESTINATION", 2, 2, "Rename, replacing DESTINATION", move_command),
+    TEXT("is-link", "is-link PATH", 1, 1, "Return PATH if it is a symbolic link", is_link_command),
+    TEXT("walk", "walk [DIRECTORY]", 0, 1, "List every path below DIRECTORY, sorted, not following links", walk_command),
+    TEXT("symlink", "symlink TARGET PATH", 2, 2, "Create a symbolic link at PATH to TARGET", symlink_command),
+    TEXT("realpath", "realpath PATH", 1, 1, "Return the absolute path, with links resolved", realpath_command),
+    TEXT("temp-file", "temp-file [TEMPLATE]", 0, 1, "Create a new empty file; return its path", temp_file_command),
+    TEXT("temp-dir", "temp-dir [TEMPLATE]", 0, 1, "Create a new directory; return its path", temp_dir_command),
+    TEXT("copy", "copy SOURCE DESTINATION", 2, 2, "Copy a file, link, or tree to a new DESTINATION", copy_command),
+    TEXT("remove-tree", "remove-tree PATH", 1, 1, "Delete PATH and everything below it", remove_tree_command),
+    {.name = "write-atomic", .usage = "write-atomic VALUE PATH", .args = CMDR_ARGS(2, 2),
+     .docstring = "Replace a file by a rename, so it is never partly written; return VALUE", .run = write_atomic_command},
+    {.name = "each-line", .usage = "each-line PATH BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY),
      .docstring = "Call a block per line of a file; list the results, dropping mismatches", .run = each_line_command},
-    {.name = "fold-lines", .usage = "fold-lines PATH INIT BLOCK [ARG ...]",
+    {.name = "fold-lines", .usage = "fold-lines PATH INIT BLOCK [ARG ...]", .args = CMDR_ARGS(3, CMDR_ANY),
      .docstring = "Combine a file's lines, left to right", .run = fold_lines_command},
 };
 const cmdr cmdr_ext_fs = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

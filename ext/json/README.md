@@ -16,6 +16,7 @@ Read and build JSON kept as text. A path is the arguments after the JSON: each s
 | `json.object [KEY JSON ...]` | An object. Each KEY is text; each value must be JSON. |
 | `json.strings [KEY TEXT ...]` | An object whose values are strings. |
 | `json.to-dict JSON [SEG ...]` | The object at the path as a [dict](../dict/README.md) whose values are JSON. |
+| `json.load JSON [SEG ...]` | The value at the path as cmdr values at every level: objects become dicts, arrays lists, and the rest text. |
 | `json.from-dict DICT` | An object of DICT, whose values must be JSON. |
 | `json.set JSON SEG [SEG ...] VALUE` | JSON with VALUE, itself JSON, at the path. The last key may be new. |
 | `json.format JSON [INDENT]` | JSON laid out as Python's `json.dumps(json.loads(JSON), indent=INDENT)`. |
@@ -35,6 +36,13 @@ An array index counts from 0, and a negative one from the end, as in Python and 
 A missing key or an index out of range is a mismatch, so `or` supplies a default. Malformed JSON, nesting deeper than 512, and a segment applied to a string, number, bool, or null are errors.
 
 `json.to-dict` converts one level: values stay JSON, so `null` and `"null"` stay distinct, and `json.text` decodes a string. Keys are decoded; a duplicate keeps its first place and its last value.
+
+`json.load` converts every level, for `dict.get` with several keys and for blocks. It loses types: `1` and `"1"` are both `1`, and `null` and `"null"` both `null`. Where that matters, use `json.type` or `json.to-dict`.
+
+```text
+cmdr> json.load '{"usage": {"input": 12, "models": ["a", "b"]}}' | dict.get usage models | last
+b
+```
 
 Builders take JSON, never guess: `json.object n 3` is `{"n": 3}`, and `json.object n x` is an error. Text becomes a string only through `json.str` or `json.strings`. `json.set` splices VALUE into the source, so the rest keeps its layout.
 

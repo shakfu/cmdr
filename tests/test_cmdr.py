@@ -215,9 +215,9 @@ class Commands(unittest.TestCase):
             ('take abc ""', 'nonnegative integer'),
             ('take abc 9999999999999999999999999', 'nonnegative integer'),
             ('list a b | upper', 'use map or join'),
-            ('text a | upper { lower }', "command 'upper' expects text, got a block"),
+            ('upper { lower }', "command 'upper' expects text, got a block"),
             ('list | map missing', 'unknown command'),
-            ('list a b | map upper extra', 'map item 1'),
+            ('list a b | map add 1', 'map item 1 (add): invalid finite number: a'),
             ('list a | map list | join ,', 'join: expected text, got a list'),
             ('list a | with { (l) list $l | sort }', 'sort: expected text, got a list'),
             ('run false', 'status 1'),
@@ -600,6 +600,10 @@ class Commands(unittest.TestCase):
             ("list a b | nth 01", 'a\n'),
             ("or { () list a b | nth 0 } miss", 'miss\n'),
             ("or { () list a b | nth 3 } miss", 'miss\n'),
+            ("list a b | nth -1", 'b\n'),
+            ('text "a\\nb\\n" | nth -2', 'a\n'),
+            ("or { () list a b | nth -3 } miss", 'miss\n'),
+            ("or { () list a b | nth -0 } miss", 'miss\n'),
         ]
         for source, expected in cases:
             with self.subTest(source=source):
@@ -609,7 +613,7 @@ class Commands(unittest.TestCase):
             ("text a | or { add 1 } { (m) text got $m }", 'invalid finite number: a'),
             ("text a | or { equals b } { (m n) text $m $n }", 'or: block takes 2 arguments, got 1'),
             ("list a b | nth 1.0", 'invalid nonnegative integer: 1.0'),
-            ("list a b | nth -1", 'invalid nonnegative integer: -1'),
+            ("list a b | nth -x", 'invalid integer: -x'),
             ("replace abc '' x", 'replace: OLD is empty'),
             ("replace abc", 'usage: replace TEXT OLD NEW'),
         ]
@@ -635,6 +639,210 @@ class Commands(unittest.TestCase):
         self.run_line("text abc | not { matches '^[0-9]' }", 'abc\n')
         self.run_line("text abc | matches '('", error="matches: invalid regex '('")
         self.run_line("list 1 x | sort-n", error='invalid finite number: x')
+
+        # The same on glibc and macOS: a bracket's backslash is literal, and
+        # constructs only one of them reads are errors.
+        for source, expected in [("text d | matches '[\\d]'", 'd\n'),
+                                 ("text 'a}?' | matches 'a}?'", 'a}?\n'),
+                                 ("text ']a' | matches '^[]?*+]a{1}$'", ']a\n'),
+                                 ("text a+?1 | matches '[[:alpha:]]\\+\\?[0-9]{1,2}'", 'a+?1\n'),
+                                 ("text 'aa b' | matches '(a)\\1\\sb\\b'", 'aa b\n')]:
+            with self.subTest(source=source):
+                self.run_line(source, expected)
+        for regex, error in [('\\d', '\\d is not portable; use [0-9]'), ('[a]\\x61', '\\x is not portable'),
+                             ('(?i)a', '(? is not portable'), ('a+?', '? after a repetition'),
+                             ('a{1,2}?', '? after a repetition'), ('a**', '* after a repetition')]:
+            for command in ['matches', 're.find', 're.replace']:
+                with self.subTest(regex=regex, command=command):
+                    extra = ' x' if command == 're.replace' else ''
+                    self.run_line(f"import re\ntext a | {command} '{regex}'{extra}", error=error)
+
+    def test_argument_counts_before_effects(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'out'
+            for tail, error in [('upper a', 'usage: upper TEXT'), ('take', 'usage: take TEXT N'),
+                                ('map take', 'usage: take TEXT N'), ('hz', 'hz takes no arguments'),
+                                ('two', "command 'two' expects 2 arguments, got 1"),
+                                ('each { take }', 'usage: take TEXT N'),
+                                ('concat $(upper)', 'usage: upper TEXT'),
+                                ('fs.size x', 'usage: fs.size PATH'),
+                                ('size x', 'usage: size PATH')]:
+                with self.subTest(tail=tail):
+                    self.run_line('import fs\nfrom fs import size\ntext 1 | as hz\n'
+                                  'def two { (a b) text $a $b }\n'
+                                  f'text x | write {quote(path)} | {tail}', error=error)
+                    self.assertFalse(path.exists())
+        self.run_line('def f { (a) upper $a b }', error='usage: upper TEXT')
+        # A first value stage replaces the input, so the next stage is piped.
+        self.run_line('text a | each { (x) $x | upper }', 'A\n')
+
+    def test_fail_and_exit(self):
+        self.run_line('fail "no target"', error='cmdr: no target\n')
+        self.run_line('or { () fail boom } x', error='boom')
+        self.run_line('try { () fail boom } { (e) text got $e }', 'got boom\n')
+        for source, code, out in [('exit', 0, ''), ('text a\nexit 3\ntext b', 3, 'a\n'),
+                                  ('try { () exit 4 } x', 4, ''), ('retry 3 { () exit 5 }', 5, ''),
+                                  ('list 1 2 | each { (n) io.tee $n | exit 6 $(text) }', 1, ''),
+                                  ('list 7 8 | each { (n) if $n { equals 7 } { exit } }', 7, '')]:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as directory:
+                script = Path(directory) / 's.cmdr'
+                script.write_text('import io\n' + source + '\n')
+                for args, text in [([str(script)], None), (['-c', script.read_text()], None),
+                                   ([], script.read_text())]:
+                    result = self.run_input(text, *args)
+                    self.assertEqual((result.returncode, result.stdout), (code, out))
+                    self.assertEqual(bool(result.stderr), code == 1)
+        self.run_line('exit 256', error='exit: STATUS 256 is above 255')
+        self.run_line('exit -1', error='invalid nonnegative integer: -1')
+
+    def test_let(self):
+        cases = [
+            ('list 3 4 | let xs | count | let n | $xs | sum | div $n', '3.5\n'),
+            ('let 5 n | add $n', '10\n'),
+            # Visible in nested blocks and $(...), which may hold a let too.
+            ('list 1 2 | each { let n | mul 10 | let m | text $(text $n | let k | concat $k) $m } | join ,',
+             '10 11 10,20 22 20\n'),
+            ('text a | let x | with { (y) list $y | each { (z) concat $x $y $z } }', 'aaa\n'),
+            # The latest let of a name wins, and hides a parameter.
+            ('text a | with { (x) upper $x | let x | concat $x }', 'AA\n'),
+            # A block that captured a let outlives it.
+            ('def later { (v) $v | let kept | list | push $kept | with { (l) each $l { (i) concat $i $kept } } }\nlater b', 'bb\nbb\n'),
+        ]
+        for source, expected in cases:
+            with self.subTest(source=source):
+                self.run_line(source, expected)
+        with tempfile.TemporaryDirectory() as directory:
+            out = quote(Path(directory) / 'out')
+            for source, error in [
+                (f'write a {out} | let x | upper', 'let: $x is never used'),
+                (f'write a {out} | text $x | let x', "invalid reference '$x'"),
+                (f'write a {out} | concat $(text b | let x | concat $x) $x', "invalid reference '$x'"),
+                (f'write a {out} | let $(text x)', 'let: NAME must be a plain name'),
+                (f'write a {out} | let _ | upper', 'let: NAME must be a plain name'),
+                (f'write a {out} | let', 'usage: let VALUE NAME'),
+            ]:
+                with self.subTest(source=source):
+                    self.run_line(source, error=error)
+                    self.assertFalse((Path(directory) / 'out').exists())
+        # A def named let is an ordinary command.
+        self.run_line('def let { (v n) text $n $v }\ntext a | let x | upper', 'X A\n')
+
+    def test_shared_lists(self):
+        # Copies share storage; a change to one never shows in another.
+        self.run_line('list a | push b | as x\npush $x c | join ,\npush $x d | join ,\n$x | join ,',
+                      'a,b,c\na,b,d\na,b\n')
+        self.run_line('list c a b | as x\nsort $x | join ,\n$x | join ,\nkeep $x { not { equals a } } | join ,\n$x | join ,',
+                      'a,b,c\nc,a,b\nc,b\nc,a,b\n')
+        self.run_line('import lists\nlist a b | as x\nlists.set-at $x 1 z | join ,\nlists.zip $x $x | count\n$x | join ,',
+                      'z,b\n2\na,b\n')
+        self.run_line('list a | fold b { (acc _) list $acc $acc } | as y\nlist $y $y | push c | count\n$y | count', '3\n2\n')
+        # Quadratic copying took minutes for this.
+        self.run_line('import num\nnum.range 200000 | fold $(list) { (a x) push $a $x } | count', '200000\n')
+        self.run_line('import num\nnum.range 2000 | fold a { (a _) list $a } | count', error='value is nested too deeply')
+
+    def test_for(self):
+        self.run_line('import io\nlist a b | for { (x s) io.print $(concat $x $s) } !\ntext end', 'a!\nb!\nend\n')
+        self.run_line('list 1 x | for { add 1 }', error='for item 2: invalid finite number: x')
+        self.run_line('list a | for { equals b }', error='for item 1: equals: a differs from b')
+        self.run_line('list a | for { upper } | upper', error='received no pipeline value')
+
+    def test_run_line(self):
+        self.run_line('run-line echo a | concat b', 'ab\n')
+        self.run_line('run-line printf a', 'a\n')
+        self.run_line('run-line echo', '\n')
+        for source, error in [('run-line printf "a\\nb"', 'expected one line of output, got 2'),
+                              ('run-line true', 'expected one line of output, got 0'),
+                              ('run-line false', 'run false: exited with status 1')]:
+            with self.subTest(source=source):
+                self.run_line(source, error=error)
+
+    def test_run_with_env_and_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, copy = Path(directory) / 'in', Path(directory) / 'copy'
+            source.write_bytes(bytes(range(256)) * 40)
+            self.run_line(f'list stdin-file {quote(source)} out {quote(copy)} capture 0 | run-with sh -c "cat; echo e >&2"'
+                          ' | each { trim } | join ,', '0,,e\n')
+            self.assertEqual(copy.read_bytes(), source.read_bytes())
+            self.run_line('list stdin-file /no/such | run-with cat', error='run-with: /no/such: No such file')
+        result = subprocess.run([str(BINARY), '-c', 'import dict\ndict.of FOO new BAR "a b=c" | as e\n'
+                                 "list env $e | run-with sh -c 'echo $FOO,$BAR,$KEEP' | nth 2\n"
+                                 "list $(list $(list env $e) sh -c 'echo $FOO') | run-all 1 | first | nth 2\n"
+                                 "run sh -c 'echo $FOO'"], capture_output=True, text=True, timeout=20,
+                                env={**os.environ, 'FOO': 'old', 'KEEP': 'kept'})
+        self.assertEqual(result.stdout, 'new,a b=c,kept\nnew\nold\n', result.stderr)
+        for options, error in [('env x', 'env must be a dict'), ('env $(dict.of A=B c)', "env: invalid name 'A=B'"),
+                               ('env $(dict.of A $(list))', 'env: A is not text'), ('capture 0', 'capture 0 needs out'),
+                               ('stdin a stdin-file b', 'exclude each other'), ('capture 2 out f', 'capture must be 0 or 1')]:
+            with self.subTest(options=options):
+                self.run_line(f'import dict\nlist {options} | run-with true', error=error)
+
+    def test_trace(self):
+        result = self.run_input('', '--trace', '-c', 'list a b | keep { equals b } | first | upper')
+        self.assertEqual((result.returncode, result.stdout), (0, 'B\n'))
+        lines = result.stderr.splitlines()
+        self.assertEqual(lines[:7], ['+ list a b', '= [a, b]', '+ keep [a, b] { equals b }', '  + equals a b',
+                                     '  = mismatch', '  + equals b b', '  = b'])
+        self.assertEqual(lines[-2:], ['+ upper b', '= B'])
+        result = self.run_input('', '--trace', '-c', 'text a | add 1')
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, '+ text a\n= a\n+ add a 1\n= error\ncmdr: invalid finite number: a\n')
+        self.assertEqual(self.run_input('', '--trace', '--check', 'x').returncode, 2)
+
+    def test_run_live(self):
+        self.assertEqual(self.run_input('hey\n', '-c', 'text a\nrun-live cat\ntext b').stdout,
+                         'a\nhey\nb\n')
+        self.run_line('list a b | each { (x) run-live echo $x | $x } | count', 'a\nb\n2\n')
+        self.run_line('run-live sh -c "exit 7"', error='run-live sh: exited with status 7')
+        self.run_line('run-live no-such-program', error='run-live no-such-program: No such file')
+        self.run_line('run-live echo a | upper',
+                      error="command 'upper' received no pipeline value")
+
+    def test_check(self):
+        def check(source, **files):
+            with tempfile.TemporaryDirectory() as directory:
+                for name, text in {'main': source, **files}.items():
+                    (Path(directory) / f'{name}.cmdr').write_text(text)
+                result = subprocess.run([str(BINARY), '--check', 'main.cmdr'], cwd=directory,
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(sorted(p.name for p in Path(directory).iterdir()),
+                                 sorted(f'{n}.cmdr' for n in ['main', *files]))
+                return result.returncode, result.stderr
+        ok = [
+            'text a | write out\nrun touch ran\nexit 3\n',
+            'read missing | as x "doc"\nas 1 y\nlist $x $y | count\n',
+            'def f { (a b=1) text $a $b } $(read missing)\nf x\n',
+            'import fs as g\nfrom re import split as cut\nfiles | map g.size\ncut a b\n',
+        ]
+        for source in ok:
+            with self.subTest(source=source):
+                self.assertEqual(check(source), (0, ''))
+        self.assertEqual(check('import lib\nload more.cmdr a\nlib.f x\nh\n$z\n',
+                               lib='text a | write out\ndef f { (x) $x }\n',
+                               more='run touch ran\ndef h { () text h }\nh | as z\n'), (0, ''))
+        for source, error in [
+            ('text a | write out\n\ntext b | uper\n', 'main.cmdr:3: unknown command: uper'),
+            ('def f { (a) $a }\nf\n', "main.cmdr:2: command 'f' expects 1 argument, got 0"),
+            ('import fs\nfs.nope x\n', 'main.cmdr:2: unknown command: fs.nope'),
+            ('script-dir | path-join x.cmdr | load\n', 'main.cmdr:1: load: cannot check a computed argument'),
+            ('import absent\n', 'main.cmdr:1: import absent: not found'),
+        ]:
+            with self.subTest(source=source):
+                code, stderr = check(source)
+                self.assertEqual(code, 1)
+                self.assertIn(error, stderr)
+        code, stderr = check('import lib\n', lib='text a\nuper b\n')
+        self.assertIn('lib.cmdr:2: unknown command: uper', stderr)
+        self.assertEqual(self.run_input('', '--check').returncode, 2)
+        self.assertEqual(self.run_input('', '--check', 'no-such-file').returncode, 1)
+
+    def test_check_repository(self):
+        scripts = [p for d in ['ext', 'examples/agent'] for p in sorted((ROOT / d).glob('**/*.cmdr'))
+                   if p.parent.parent.name != 'ext']
+        self.assertGreater(len(scripts), 20)
+        result = subprocess.run([str(BINARY), '--check', *map(str, scripts)], capture_output=True,
+                                text=True, timeout=60, env={**os.environ, 'CMDR_PATH': str(ROOT / 'examples/agent')})
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
 
     def run_input(self, source, *args):
         return subprocess.run([str(BINARY), *args], input=source,
@@ -743,7 +951,7 @@ class Commands(unittest.TestCase):
             self.assertIn('missing', missing.stderr)
         usage = subprocess.run([str(BINARY), '-x'], capture_output=True, text=True, timeout=20)
         self.assertEqual(usage.returncode, 2)
-        self.assertIn('usage: cmdr [--user] [-c PIPELINE | FILE [ARG ...]]', usage.stderr)
+        self.assertIn('usage: cmdr [--user] [--trace] [-c PIPELINE | FILE [ARG ...]]', usage.stderr)
         usage = subprocess.run([str(BINARY), '-c', 'text x', 'extra'], capture_output=True,
                                text=True, timeout=20)
         self.assertEqual(usage.returncode, 2)
@@ -2262,10 +2470,10 @@ class Commands(unittest.TestCase):
         # A comment runs to its line's end, brackets included.
         self.run_line("try { ()\n  # skipped }\n} x", '')
         self.run_line("try { () # skipped } x", error="unclosed '{'")
-        # quit and exit end only the interactive REPL.
-        result = self.run_input('exit\ntext after\n')
+        # quit ends only the interactive REPL.
+        result = self.run_input('quit\ntext after\n')
         self.assertEqual(result.returncode, 1)
-        self.assertIn('unknown command: exit', result.stderr)
+        self.assertIn('unknown command: quit', result.stderr)
         self.assertEqual(result.stdout, 'after\n')
 
     def pty_session(self, chunks, home, term='xterm', args=()):

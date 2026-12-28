@@ -124,12 +124,12 @@ COMMAND(join_command)
 }
 
 static const cmdr_command commands[] = {
-    {.name = "split", .usage = "split TEXT",
+    {.name = "split", .usage = "split TEXT", .args = CMDR_ARGS(1, 1),
      .docstring = "Split TEXT into words by POSIX shell quoting, without expansion",
      .run = split_command, .text = 1},
-    {.name = "quote", .usage = "quote TEXT",
+    {.name = "quote", .usage = "quote TEXT", .args = CMDR_ARGS(1, 1),
      .docstring = "Quote TEXT so a shell reads it as one word", .run = quote_command, .text = 1},
-    {.name = "join", .usage = "join LIST_OR_LINES",
+    {.name = "join", .usage = "join LIST_OR_LINES", .args = CMDR_ARGS(1, 1),
      .docstring = "Quote each item and join with spaces; shlex.split reverses it",
      .run = join_command},
 };

@@ -72,3 +72,9 @@ json.to-dict '{"a": {"b": [1]}}' | dict.get a | json.get b 0 | equals 1
 dict.of n 3 s $(json.str x) | json.from-dict | equals '{"n": 3, "s": "x"}'
 json.to-dict $reply | json.from-dict | json.text choices 0 message content | equals Hello.
 try { () json.to-dict '[1]' } no | equals no
+json.load '{"a": {"b": [1, "two", null, {"c": true}]}, "a2": "x"}' | dict.get a b | nth 4 | dict.get c | equals true
+json.load '{"a": [1, "\u00e9"]}' a 1 | equals é
+json.load '{"a": 1, "a": 2}' | dict.get a | equals 2
+json.load '[]' | count | equals 0
+or { () json.load '{}' x } none | equals none
+try { () json.load '["\u0000"]' } { (e) $e } | contains 'NUL'

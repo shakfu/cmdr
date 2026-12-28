@@ -14,7 +14,7 @@ static int env_command(const cmdr *repl, void *user, size_t argc, const cmdr_val
 }
 
 static const cmdr_command commands[] = {
-    {.name = "get", .usage = "get NAME", .docstring = "Return an environment variable",
+    {.name = "get", .usage = "get NAME", .args = CMDR_ARGS(1, 1), .docstring = "Return an environment variable",
      .run = env_command, .text = 1},
 };
 const cmdr cmdr_ext_env = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

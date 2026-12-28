@@ -1,0 +1,24 @@
+# Each line must succeed; cmdr stops at the first that fails.
+
+import int
+
+int.add 9007199254740993 0 | equals 9007199254740993
+int.sub 5 7 | equals -2
+int.mul 3037000499 3037000499 | equals 9223372030926249001
+int.div -7 2 | equals -4
+int.mod -7 2 | equals 1
+int.mod 7 -2 | equals -1
+int.div 7 -1 | equals -7
+int.mod -9223372036854775808 -1 | equals 0
+int.lt 9007199254740992 9007199254740993 | equals 9007199254740992
+int.ge 2 2
+or { () int.gt 2 2 } no | equals no
+int.hex 255 | equals 0xff
+int.hex -9223372036854775808 | equals -0x8000000000000000
+int.from-hex -0xFF | equals -255
+int.from-hex ff | equals 255
+# Out of range, division by zero, and malformed text are errors, not mismatches.
+list $(list 9223372036854775807 1) $(list 1 9223372036854775808) $(list 1.0 1) $(list "" 1) $(list " 1" 1) | each { (p) try { () int.add $(nth $p 1) $(nth $p 2) } error } | uniq | join , | equals error
+try { () int.div -9223372036854775808 -1 } { (e) $e } | contains 'exceed 64 bits'
+try { () int.div 1 0 } { (e) $e } | contains 'division by zero'
+try { () int.from-hex 0x } { (e) $e } | contains 'invalid hex integer'

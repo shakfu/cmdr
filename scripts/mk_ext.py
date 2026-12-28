@@ -29,7 +29,7 @@ static int echo_command(const cmdr *repl, void *user, size_t argc, const cmdr_va
 }}
 
 static const cmdr_command commands[] = {{
-    {{.name = "echo", .usage = "echo TEXT", .docstring = "Return TEXT unchanged",
+    {{.name = "echo", .usage = "echo TEXT", .args = CMDR_ARGS(1, 1), .docstring = "Return TEXT unchanged",
      .run = echo_command, .text = 1}},
 }};
 const cmdr cmdr_ext_{id} = {{commands, sizeof(commands) / sizeof(commands[0]), NULL}};

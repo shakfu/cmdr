@@ -1053,18 +1053,18 @@ COMMAND(usage_command)
     return status;
 }
 
-#define TEXT(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f, .text = 1}
+#define TEXT(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f, .text = 1}
 static const cmdr_command commands[] = {
-    {.name = "run", .usage = "run OUT [[OPTION ...] IN ...] [EFFECT [ARG ...] ...]",
+    {.name = "run", .usage = "run OUT [[OPTION ...] IN ...] [EFFECT [ARG ...] ...]", .args = CMDR_ARGS(1, CMDR_ANY),
      .docstring = "Run sox's arguments, writing OUT; return OUT", .run = run_command},
-    {.name = "report", .usage = "report OUT [[OPTION ...] IN ...] [EFFECT [ARG ...] ...]",
+    {.name = "report", .usage = "report OUT [[OPTION ...] IN ...] [EFFECT [ARG ...] ...]", .args = CMDR_ARGS(1, CMDR_ANY),
      .docstring = "As snd.run, but return what the effects print, as stats does",
      .run = report_command},
-    TEXT("info", "info PATH", "List type, rate, channels, frames, seconds, bits, encoding",
+    TEXT("info", "info PATH", 1, 1, "List type, rate, channels, frames, seconds, bits, encoding",
          info_command),
-    TEXT("segments", "segments PATH DB SECONDS",
+    TEXT("segments", "segments PATH DB SECONDS", 3, 3,
          "List START LENGTH of each part between silences at or below DB dBFS", segments_command),
-    TEXT("effects", "effects", "List the effects: libsox's, and varispeed", effects_command),
-    TEXT("usage", "usage EFFECT", "Return EFFECT's name and arguments", usage_command),
+    TEXT("effects", "effects", 0, 0, "List the effects: libsox's, and varispeed", effects_command),
+    TEXT("usage", "usage EFFECT", 1, 1, "Return EFFECT's name and arguments", usage_command),
 };
 const cmdr cmdr_ext_snd = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

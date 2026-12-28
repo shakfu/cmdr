@@ -1,6 +1,6 @@
 # cmdr
 
-`cmdr` is a small glue language and REPL in C. It is designed around the the idea that a script consists of pipelines of commands over text and lists, with explicit effects.
+`cmdr` is a small, checked command language in C, for host programs and coding agents. A line is a pipeline of commands over text and lists, checked before any of it runs, with explicit effects. It has a REPL, runs scripts, and embeds in a C program.
 
 ```text
 cmdr> text "hello world" | upper | write greeting.txt
@@ -16,11 +16,11 @@ hello+world
 
 Pipelines look like Unix pipes. They differ in five ways:
 
-- `|` passes a value, text or a list, as the next command's first argument. Numbers are text that arithmetic commands parse. The [dict](ext/dict/README.md) module adds dicts, which only its commands and `json.to-dict` make. `$(...)` computes an argument in place. Values are never re-parsed: no word splitting, globbing, or implicit shell.
+- `|` passes a value, text or a list, as the next command's first argument. Numbers are text that arithmetic commands parse. The [dict](ext/dict/README.md) module adds dicts, which only commands in modules make. `$(...)` computes an argument in place. Values are never re-parsed: no word splitting, globbing, or implicit shell.
 
 - Blocks, `{ (a b) ... }`, pass code as values, with lexical scope and captured values. `each`, `keep`, `fold`, `try`, and `retry` take blocks, so loops and error handling stay inside the pipeline.
 
-- Syntax, command names, and references are checked before any stage runs. A typo fails the line before an earlier stage writes a file. The exception is `map`'s COMMAND inside a block, looked up when `map` runs.
+- Syntax, command names, references, and argument counts are checked before any stage runs. A typo fails the line before an earlier stage writes a file. The exception is `map`'s COMMAND inside a block, looked up when `map` runs.
 
 - Predicates mismatch rather than fail. A test composes mid-pipeline, and `if`, `keep`, and `or` tell a mismatch from an error. A Unix exit status conflates the two.
 
@@ -43,7 +43,7 @@ make
 
 Run code in three ways:
 
-- `./build/cmdr` starts the REPL. `help` lists the commands; `quit`, `exit`, or Ctrl-D leaves. `quit` and `exit` work only on a terminal; piped input ends at end of file.
+- `./build/cmdr` starts the REPL. `help` lists the commands; `quit`, `exit`, or Ctrl-D leaves. `quit` works only on a terminal.
 
 - `./build/cmdr FILE [ARG ...]` runs a script.
 
@@ -66,7 +66,7 @@ cmdr> add 2 3 | mul 4 | sub 1
 19
 ```
 
-Syntax and command names are checked for the whole pipeline before any command runs. Effects from earlier stages remain if a later stage fails.
+Syntax, command names, and argument counts are checked for the whole pipeline before any command runs. How many arguments a block receives is checked when the command that calls it runs. Effects from earlier stages remain if a later stage fails.
 
 List commands accept lists or newline-separated text; in text, a final newline ends the last item. `sort`, `sort-n`, `uniq`, `head`, `tail`, `filter`, and `keep` return text for text input and lists for lists, so `read app.log | filter ERROR | upper` works. `lines`, `split`, `map`, `each`, `list`, and `files` return lists. Text commands reject lists; use `map` per item or `join` first.
 
@@ -203,6 +203,20 @@ cmdr> hz | mul 2
 
 - A module exports a binding as MODULE.NAME.
 
+**`let VALUE NAME`** names a value inside one pipeline or block. It returns VALUE, so the next stage receives it, and later stages, nested blocks, and `$(...)` refer to `$NAME`:
+
+```text
+cmdr> def average { (xs) count $xs | let n | $xs | sum | div $n }
+cmdr> list 3 4 | average
+3.5
+```
+
+- To start from another value after `let`, use a value stage, as `$xs` is here.
+
+- NAME must be used, and is unknown outside its pipeline or block. `as` names a value for later lines.
+
+- `let` replaces `with { (n) ... }` around the rest of a block, without the nesting.
+
 **`$NAME`** refers to a binding where no enclosing block declares NAME, so a binding can be an argument. A plain NAME there is the word itself:
 
 ```text
@@ -261,7 +275,21 @@ no config: read config.txt: No such file or directory
 cmdr> retry 30 every 1 { () run curl -sf http://localhost:8080/health }
 ```
 
+**`fail MESSAGE`** fails with MESSAGE. It is an error, so `or`, `if`, and `keep` let it through, and `try` catches it. Use `check` for a mismatch.
+
+```text
+cmdr> script-args | if { nonempty } { first } else { (_) fail "usage: deploy.cmdr TARGET" } | as target
+```
+
+**`exit [STATUS]`** ends cmdr with STATUS, from 0 to 255, by default 0. It works anywhere, a block included, and `try` does not catch it. A piped value is its STATUS. Only the `cmdr` executable has it; a host does not.
+
 **`repeat N BLOCK [ARG ...]`** calls a block N times and lists the results. **`with VALUE BLOCK`** names a computed value for a block, `length $x | with { (n) drop $s $n }`, where `$(...)` puts it in place, `drop $s $(length $x)`. Use `with` when the block uses the value more than once.
+
+**`for LIST BLOCK [ARG ...]`** calls BLOCK per item for its effects, ignores its results, and returns no value. `each` needs a value from each call. A failure or a mismatch stops it.
+
+```text
+cmdr> list a b | for { (d) run-live make -C $d }
+```
 
 Choose by what should happen on failure:
 
@@ -296,6 +324,8 @@ Use `format` when the result reads as a sentence, or the template is data, as fr
 
 Text is bytes in the C locale; `length`, `take`, and `drop` count bytes. Files and program output containing NUL bytes are rejected. Numbers are decimal, such as `-1.5e3`; hex and surrounding spaces are rejected. Results print with the fewest digits that read back exactly: `div 1 3` gives `0.3333333333333333`. Exponent form starts below 0.0001 and at 1e15: `1e-05`, `1e+15`. A value that needs 16 or 17 digits stays positional below 1e16 or 1e17: `1234567890123456`.
 
+REGEX is POSIX extended, plus what glibc and macOS share: `\w`, `\W`, `\s`, `\S`, `\b`, `\B`, `\<`, `\>`, and backreferences. What they read differently is an error: other escaped letters, such as `\d`; `(?`; and a repeated repetition, such as `a+?`. Write `[0-9]` for a digit.
+
 `matches` and the `re` extension pass REGEX to the system's `regcomp`, which bounds neither memory nor time. On glibc, `((a{255}){255}){255}` took 3.5 GB, and the 18-byte `(^|$|\b|\B|\<|\>)*` did not finish in 20 s. Do not take REGEX from untrusted input; search such input as TEXT.
 
 ### Programs
@@ -313,11 +343,17 @@ cmdr> text "hello world" | run-in tr a-z A-Z
 HELLO WORLD
 ```
 
+**`run-line PROGRAM [ARG ...]`** returns the one line that PROGRAM prints, without its newline, and fails on any other number of lines. `run` keeps the newline, which then ends up inside a path or a message: use `run-line pwd | path-join src`.
+
+**`run-live PROGRAM [ARG ...]`** runs PROGRAM on cmdr's own stdin, stdout, and stderr, and returns no value. Use it for a program that needs the terminal, such as an editor or `ssh`, or a build whose progress should show. A nonzero exit status fails the stage. To run one per item, use `for`.
+
 **`run-with OPTIONS PROGRAM [ARG ...]`** captures stderr and returns the exit status as data: `STATUS STDOUT STDERR`.
 
-- OPTIONS is a list of NAME VALUE pairs: `dir` sets the working directory, `stdin` the input, `timeout` a limit in seconds, and `group 1` runs the program in its own process group. `out PATH` and `err PATH` write stdout and stderr to PATH as the program runs, so another process can follow them; STDOUT and STDERR are still returned. Both may name one file; STDOUT and STDERR are then both its merged contents. A relative PATH resolves from cmdr's working directory, not from `dir`.
+- OPTIONS is a list of NAME VALUE pairs: `dir` sets the working directory, `stdin` the input, `timeout` a limit in seconds, and `group 1` runs the program in its own process group. `out PATH` and `err PATH` write stdout and stderr to PATH as the program runs, so another process can follow them; STDOUT and STDERR are still returned. `env` is a [dict](ext/dict/README.md) of variables to add to cmdr's own; PROGRAM is still found through cmdr's PATH. `stdin-file PATH` reads stdin from a file. `capture 0`, with `out`, leaves STDOUT empty. Both may name one file; STDOUT and STDERR are then both its merged contents. A relative PATH resolves from cmdr's working directory, not from `dir`.
 
 - Past the limit the program gets SIGTERM, then SIGKILL a second later. Its own children are signalled only with `group 1`. A program in its own group does not get Ctrl-C from the terminal, and cannot read the terminal.
+
+- Text cannot hold binary data, but files can. `stdin-file`, `out`, and `capture 0` pass it between programs: `list stdin-file a.tar out a.tar.gz capture 0 | run-with gzip`.
 
 - STATUS is the exit status, 128 plus the signal number, or `timeout`.
 
@@ -356,7 +392,7 @@ cmdr> list out /tmp/build.log err /tmp/build.log | spawn make -C ~/src/app
 
 `cmdr FILE [ARG ...]` runs FILE and stops at its first failing line, reporting `FILE:LINE:`.
 
-- Each pipeline is checked when it is reached, so earlier lines run before a later line's typo fails.
+- Each pipeline is checked when it is reached, so earlier lines run before a later line's typo fails. `cmdr --check FILE` checks every pipeline and runs none.
 
 - `script-args` returns the ARGs as a list, like Python's `sys.argv[1:]`.
 
@@ -422,25 +458,27 @@ The table summarizes each module; its README lists the commands.
 
 | Module | Commands |
 |-|-|
+| [argparse](ext/argparse/README.md) | Script options and arguments as a dict, after Python's `argparse` |
 | [base64](ext/base64/README.md) | Base64 encoding and decoding of text and files |
 | [csv](ext/csv/README.md) | Read CSV into rows or dicts and write rows, as Python's `csv` |
 | [dict](ext/dict/README.md) | Dicts: text keys mapped to values, in insertion order |
 | [env](ext/env/README.md) | Environment variables |
 | [fnmatch](ext/fnmatch/README.md) | Shell-style name patterns, with fnmatch(3) |
-| [fs](ext/fs/README.md) | Path tests, sizes, times, links, recursive listing, temporary paths, `fs.mkdir`, `fs.copy`, `fs.move`, `fs.remove`, `fs.remove-tree`, and reading a file line by line |
+| [fs](ext/fs/README.md) | Path tests, sizes, times, links, recursive listing, temporary paths, `fs.mkdir`, `fs.copy`, `fs.move`, `fs.write-atomic`, `fs.remove`, `fs.remove-tree`, and reading a file line by line |
 | [glob](ext/glob/README.md) | Paths that match a shell-style pattern, as Python's `glob` |
 | [hashlib](ext/hashlib/README.md) | SHA-256 digests of text and files |
+| [int](ext/int/README.md) | Exact 64-bit integers and hex |
 | [io](ext/io/README.md) | Read a line of stdin; write to stdout or stderr before a line ends |
-| [json](ext/json/README.md) | Read JSON by path and build it, keeping it as text; convert objects to and from dicts |
+| [json](ext/json/README.md) | Read JSON by path and build it, keeping it as text; convert it to and from dicts and lists |
 | [lists](ext/lists/README.md) | Enumerate, zip, chain, flatten, replace an item, sort and group by a key, batch, accumulate |
-| [num](ext/num/README.md) | `num.seq`, modulo, rounding |
+| [num](ext/num/README.md) | `num.seq`, modulo, rounding, powers |
 | [os](ext/os/README.md) | The system's name, the host name, the working directory, and cmdr's pid |
 | [proc](ext/proc/README.md) | Test and signal processes, such as those `spawn` starts |
 | [random](ext/random/README.md) | Seeded random numbers, choices, shuffles, and samples, as Python's `random` |
 | [re](ext/re/README.md) | Regex extraction, splitting, and replacement |
 | [shlex](ext/shlex/README.md) | Shell-style word splitting and quoting, as Python's `shlex` |
 | [str](ext/str/README.md) | Byte offsets, repetition, padding, reversal |
-| [time](ext/time/README.md) | The current time, strftime formatting, and `time.sleep` |
+| [time](ext/time/README.md) | The current time, strftime formatting, date parsing, and `time.sleep` |
 | [utf8](ext/utf8/README.md) | Length, cutting, and splitting by code points |
 
 After `import NAME`, `help NAME.DEF` shows a command's usage and docstring.
@@ -464,11 +502,13 @@ These are the primitives, in [src/primitives.c](src/primitives.c). The prelude d
 | `join VALUE SEPARATOR` | Join text items |
 | `sort`, `sort-n`, `uniq`, `count` VALUE | Byte-order or numeric sort, adjacent dedup, item count |
 | `head`, `tail` VALUE N; `filter VALUE TEXT` | Select items |
-| `nth VALUE N` | Item N, counting from 1; N is a whole number, as for `head`; 0 or past the end mismatches |
+| `nth VALUE N` | Item N, counting from 1, or from the end if N is negative; 0 or out of range mismatches |
 | `map VALUE COMMAND [ARG ...]` | Call a command per item; a literal COMMAND is checked with the line, except inside a block, where it is looked up when `map` runs |
 | `each VALUE BLOCK [ARG ...]` | Call a block per item |
+| `for VALUE BLOCK [ARG ...]` | Call a block per item for its effects; no value |
 | `keep VALUE BLOCK [ARG ...]` | Keep items whose block holds |
 | `not VALUE BLOCK [ARG ...]` | Return VALUE if the block mismatches |
+| `let VALUE NAME` | Return VALUE, and name it for the rest of the pipeline or block |
 | `with VALUE BLOCK [ARG ...]` | Call a block with VALUE |
 | `fold VALUE INIT BLOCK [ARG ...]` | Combine items left to right; the block takes the result so far and the item |
 | `repeat N BLOCK [ARG ...]` | Call a block N times with only ARGs; list the results |
@@ -477,10 +517,13 @@ These are the primitives, in [src/primitives.c](src/primitives.c). The prelude d
 | `try [INPUT] BLOCK FALLBACK` | Return FALLBACK if the block fails, or call a FALLBACK block with the error |
 | `or [INPUT] BLOCK FALLBACK` | Return FALLBACK if the block mismatches, or call a FALLBACK block with the message |
 | `check [INPUT] BLOCK MESSAGE` | Mismatch with MESSAGE if the block mismatches |
+| `fail MESSAGE` | Fail with MESSAGE, an error |
 | `nonempty VALUE`, `equals TEXT X`, `contains TEXT X`, `matches TEXT REGEX`, `lt`/`gt`/`le`/`ge NUMBER X` | Predicates; REGEX is POSIX extended |
 | `read PATH`, `write VALUE PATH`, `append VALUE PATH` | Files; write and append return VALUE and store lists one item per line, so an item holding a newline reads back through `lines` as two |
 | `files [DIR]`, `path-basename PATH`, `path-dirname PATH` | Regular files and links to them in DIR, hidden ones included, sorted, as `DIR/NAME` (`./NAME` without DIR); lexical path parts |
 | `run PROGRAM [ARG ...]`, `run-in TEXT PROGRAM [ARG ...]` | Run a program, returning stdout |
+| `run-line PROGRAM [ARG ...]` | Run a program that prints one line; return it without its newline |
+| `run-live PROGRAM [ARG ...]` | Run a program on cmdr's stdin, stdout, and stderr; no value |
 | `run-with OPTIONS PROGRAM [ARG ...]` | Run a program with options, returning `STATUS STDOUT STDERR` |
 | `run-all JOBS N` | Run jobs, each `OPTIONS PROGRAM [ARG ...]`, N at once; return each one's `STATUS STDOUT STDERR` |
 | `spawn OPTIONS PROGRAM [ARG ...]` | Start a program in its own session; return its pid without waiting |
@@ -549,13 +592,15 @@ Syntax highlighting for Vim, Sublime Text, VS Code, Helix, and Zed is in [editor
 | `cmdr` | The REPL, or one pipeline per line from piped stdin, continuing after errors |
 | `cmdr FILE [ARG ...]` | A script, stopping at its first failing line |
 | `cmdr -c 'PIPELINE'` | PIPELINE, or several lines in turn, as a script's, stopping at the first failure: `cmdr -c $'import fs\nfs.exists /tmp'`. Errors have no `LINE:` prefix, and `script-file`, `script-dir`, and `script-args` are errors |
+| `cmdr --check FILE ...` | Checks each FILE's syntax, names, and argument counts, as running it would, without running it. Follows `import`, `from`, and `load`, whose names must be literal; a computed one is an error. Names that an `import` inside a block binds are unknown to it. Exits 1 if any FILE fails |
 | `cmdr --fmt [--flat] [--check \| -w] [FILE ...]` | Prints each FILE formatted, or stdin with no FILE or `-`. Multiline by default; `--flat` puts each pipeline on one line and moves its comments above it. `-w` rewrites changed files; `--check` lists them and exits 1. Refuses a file with a syntax error |
-| `cmdr --user ...` | The REPL, `-c`, or FILE, with `~/.cmdr/prelude.cmdr` in place of the standard prelude; an error if the file is missing |
+| `cmdr --user ...` | The REPL, `-c`, FILE, or `--check`, with `~/.cmdr/prelude.cmdr` in place of the standard prelude; an error if the file is missing |
+| `cmdr --trace ...` | The REPL, `-c`, or FILE, printing each command to stderr as `+ COMMAND ARGS`, then `= RESULT`, with long values cut. Arguments may hold secrets. It comes after `--user` |
 | `cmdr --version` | Prints the version |
 
 Options come before FILE. `--user` and `--fmt` must be the first argument.
 
-Errors go to stderr. The exit status is 0 if every line succeeded, 1 if any failed, and 2 for a usage error. Ctrl-C while a line runs stops it, and cmdr exits by SIGINT, so a calling shell stops too. A running program gets SIGTERM, then SIGKILL a second later, so one that ignores SIGINT does not outlive cmdr. SIGTERM to cmdr does the same, and cmdr exits by SIGTERM.
+Errors go to stderr. The exit status is 0 if every line succeeded, 1 if any failed, 2 for a usage error, or `exit`'s STATUS. Ctrl-C while a line runs stops it, and cmdr exits by SIGINT, so a calling shell stops too. A running program gets SIGTERM, then SIGKILL a second later, so one that ignores SIGINT does not outlive cmdr. SIGTERM to cmdr does the same, and cmdr exits by SIGTERM.
 
 ## Extending cmdr
 
@@ -583,8 +628,8 @@ from _fs import exists is-file is-dir is-link dirs walk size mtime realpath mkdi
 
 ```c
 static const cmdr_command commands[] = {
-    {.name = "get", .usage = "get NAME", .docstring = "Return an environment variable",
-     .run = env_command, .text = 1},
+    {.name = "get", .usage = "get NAME", .args = CMDR_ARGS(1, 1),
+     .docstring = "Return an environment variable", .run = env_command, .text = 1},
 };
 const cmdr cmdr_ext_env = {commands, sizeof(commands) / sizeof(commands[0]), NULL};
 ```
@@ -612,8 +657,8 @@ static int initial(const cmdr *repl, void *user, size_t argc, const cmdr_value *
 }
 
 static const cmdr_command commands[] = {
-    {.name = "initial", .usage = "initial TEXT", .docstring = "Return the first byte",
-     .run = initial, .text = 1},
+    {.name = "initial", .usage = "initial TEXT", .args = CMDR_ARGS(1, 1),
+     .docstring = "Return the first byte", .run = initial, .text = 1},
 };
 static const cmdr table = {commands, 1, &cmdr_primitives};
 
@@ -632,6 +677,8 @@ cmdr_session_close(session);
 ```
 
 **Commands.**
+
+- `.args = CMDR_ARGS(MIN, MAX)` declares how many arguments the command takes, with `CMDR_ANY` for no maximum, so a wrong count fails before the line runs. Without it, only `.run` can check.
 
 - `.text = 1` guarantees text arguments, and `.user` is passed to `.run`.
 
@@ -659,9 +706,13 @@ cmdr_session_close(session);
 
 - The second argument of `cmdr_session_open` allows effects. With it, the session adds `load`, and `import` and `from` also search files. `cmdr_session_prelude` then also runs [src/prelude-effects.cmdr](src/prelude-effects.cmdr), which defines `cat`, `grep`, `sh`, and `sh-in`.
 
-- For a console without file or process access, pass 0 and end the host's table in `&cmdr_pure`, which omits `read`, `write`, `append`, `files`, `run`, `run-in`, `run-with`, `run-all`, and `spawn`. Without effects, `import` and `from` find only the modules the host adds; another NAME fails with `import NAME: not a module this host provides`.
+- For a console without file or process access, pass 0 and end the host's table in `&cmdr_pure`, which omits `read`, `write`, `append`, `files`, `run`, `run-in`, `run-line`, `run-live`, `run-with`, `run-all`, and `spawn`. Without effects, `import` and `from` find only the modules the host adds; another NAME fails with `import NAME: not a module this host provides`.
 
 - `cmdr_scan` splits source into tokens with the parser's rules, tolerating unfinished input, for a host's highlighting or completion. The REPL highlights with it.
+
+- `cmdr_set_trace` calls a function around each command, for a log or an audit trail.
+
+- `cmdr_session_check` checks a script as `cmdr --check` does.
 
 - `cmdr_check_syntax` checks a pipeline's syntax without resolving names; [docs/grammar.ebnf](docs/grammar.ebnf) lists what it checks. `cmdr_format` returns source in the multiline or flat layout of `cmdr --fmt`; a host that generates cmdr can emit flat lines and format them for people.
 

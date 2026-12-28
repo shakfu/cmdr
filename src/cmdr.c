@@ -2,6 +2,7 @@
 
 #include <ctype.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,15 @@ void cmdr_set_out_of_memory(void (*handler)(void *data, size_t size), void *data
 {
     out_of_memory = handler;
     out_of_memory_data = data;
+}
+
+static cmdr_trace_fn trace;
+static void *trace_data;
+
+void cmdr_set_trace(cmdr_trace_fn fn, void *data)
+{
+    trace = fn;
+    trace_data = data;
 }
 
 void *cmdr_realloc(void *p, size_t count, size_t size)
@@ -77,6 +87,7 @@ const cmdr_value *cmdr_item(const cmdr_value *list, size_t i) { return &list->it
 
 cmdr_value cmdr_take(cmdr_value *list, size_t i)
 {
+    cmdr_unshare(list);
     cmdr_value item = list->items[i];
     list->items[i] = (cmdr_value){0};
     return item;
@@ -85,52 +96,125 @@ cmdr_value cmdr_take(cmdr_value *list, size_t i)
 const char *cmdr_dict_key(const cmdr_value *dict, size_t i) { return dict->items[2 * i].text; }
 const cmdr_value *cmdr_dict_value(const cmdr_value *dict, size_t i) { return &dict->items[2 * i + 1]; }
 
-void cmdr_push(cmdr_value *list, cmdr_value item)
-{
-    if (list->count >= list->capacity) {
-        /* SIZE_MAX makes cmdr_realloc report the overflow. */
-        size_t capacity = list->count < 4 ? 4 : list->count > SIZE_MAX / 2 ? SIZE_MAX : list->count * 2;
-        list->items = cmdr_realloc(list->items, capacity, sizeof(*list->items));
-        list->capacity = capacity;
-    }
-    list->items[list->count++] = item;
-}
+/* Items that copies of a list, dict, or block share. A copy sees its first
+ * count items, so the copy that holds all used ones may append in place: the
+ * others do not see the new item. Atomic, since a host may use copies on
+ * different threads. */
+typedef struct cmdr_store {
+    atomic_size_t refs, used;
+    atomic_uint depth; /* Levels of nesting below, at most; bounds recursion. */
+    size_t capacity;
+    cmdr_value items[];
+} cmdr_store;
 
 static cmdr_code *retain(cmdr_code *code);
 static void release_code(cmdr_code *code);
+static cmdr_value copy_of(const cmdr_value *value);
+
+static unsigned depth_of(const cmdr_value *value)
+{
+    if (value->store) return atomic_load(&value->store->depth);
+    unsigned depth = 0;
+    for (size_t i = 0; i < value->count; ++i) { /* Borrowed items. */
+        unsigned d = depth_of(&value->items[i]) + 1;
+        if (d > depth) depth = d;
+    }
+    return depth;
+}
+
+/* A store for capacity items; realloc's old when it is not NULL. */
+static cmdr_store *store_of(cmdr_store *old, size_t capacity)
+{
+    size_t slots = capacity + (sizeof(cmdr_store) + sizeof(cmdr_value) - 1) / sizeof(cmdr_value);
+    cmdr_store *s = cmdr_realloc(old, slots < capacity ? SIZE_MAX : slots, sizeof(cmdr_value));
+    if (!old) {
+        atomic_init(&s->refs, 1);
+        atomic_init(&s->used, 0);
+        atomic_init(&s->depth, 0);
+    }
+    s->capacity = capacity;
+    return s;
+}
+
+static void deepen(cmdr_store *s, const cmdr_value *item)
+{
+    unsigned d = depth_of(item) + 1, seen = atomic_load(&s->depth);
+    while (d > seen && !atomic_compare_exchange_weak(&s->depth, &seen, d)) continue;
+}
+
+/* Copy value's items into a store of its own, with room for capacity. */
+static void own(cmdr_value *value, size_t capacity)
+{
+    cmdr_value old = *value;
+    cmdr_store *s = store_of(NULL, capacity);
+    for (size_t i = 0; i < old.count; ++i) {
+        s->items[i] = copy_of(&old.items[i]);
+        deepen(s, &s->items[i]);
+    }
+    atomic_store(&s->used, old.count);
+    value->store = s;
+    value->items = s->items;
+    if (old.store) cmdr_free(&(cmdr_value){.kind = CMDR_LIST, .store = old.store});
+}
+
+void cmdr_unshare(cmdr_value *value)
+{
+    if (value->store && atomic_load(&value->store->refs) > 1) own(value, value->count);
+}
+
+void cmdr_push(cmdr_value *list, cmdr_value item)
+{
+    size_t end = list->count;
+    cmdr_store *s = list->store;
+    if (!s || end >= s->capacity || !atomic_compare_exchange_strong(&s->used, &end, end + 1)) {
+        end = list->count;
+        /* SIZE_MAX makes cmdr_realloc report the overflow. */
+        size_t capacity = end < 4 ? 4 : end > SIZE_MAX / 4 ? SIZE_MAX : end * 2;
+        if (s && atomic_load(&s->refs) == 1 && atomic_load(&s->used) == end) {
+            list->store = s = store_of(s, capacity);
+            list->items = s->items;
+        } else {
+            own(list, capacity);
+            s = list->store;
+        }
+        atomic_store(&s->used, end + 1);
+    }
+    s->items[end] = item;
+    deepen(s, &item);
+    list->count = end + 1;
+}
 
 void cmdr_free(cmdr_value *value)
 {
     if (value->code) release_code(value->code);
-    for (size_t i = 0; i < value->count; ++i) cmdr_free(&value->items[i]);
-    free(value->items);
+    cmdr_store *s = value->store;
+    if (s && atomic_fetch_sub(&s->refs, 1) == 1) {
+        size_t used = atomic_load(&s->used);
+        for (size_t i = 0; i < used; ++i) cmdr_free(&s->items[i]);
+        free(s);
+    }
     free(value->text);
     *value = (cmdr_value){0};
 }
 
-static int clone(const cmdr_value *value, cmdr_value *out, unsigned depth, char **error)
+static cmdr_value copy_of(const cmdr_value *value)
 {
-    /* Check before retaining code, so a failure leaves nothing to release. */
-    if (depth > MAX_VALUE_DEPTH) {
-        *out = (cmdr_value){0};
-        return cmdr_error(error, "value is nested too deeply");
-    }
-    *out = (cmdr_value){.kind = value->kind, .code = value->code ? retain(value->code) : NULL};
-    if (value->text) out->text = cmdr_strndup(value->text, strlen(value->text));
-    for (size_t i = 0; i < value->count; ++i) {
-        cmdr_value item;
-        if (clone(&value->items[i], &item, depth + 1, error)) {
-            cmdr_free(out);
-            return 1;
-        }
-        cmdr_push(out, item);
-    }
-    return 0;
+    cmdr_value out = *value;
+    if (value->code) retain(value->code);
+    if (value->text) out.text = cmdr_strndup(value->text, strlen(value->text));
+    if (value->store) atomic_fetch_add(&value->store->refs, 1);
+    else if (value->count) own(&out, value->count);
+    return out;
 }
 
 int cmdr_clone(const cmdr_value *value, cmdr_value *out, char **error)
 {
-    return clone(value, out, 0, error);
+    if (depth_of(value) > MAX_VALUE_DEPTH) {
+        *out = (cmdr_value){0};
+        return cmdr_error(error, "value is nested too deeply");
+    }
+    *out = copy_of(value);
+    return 0;
 }
 
 void cmdr_render(const cmdr_value *value, FILE *out)
@@ -187,8 +271,10 @@ void cmdr_dict_put(cmdr_value *dict, const char *key, cmdr_value value)
 {
     for (size_t i = 0; i + 1 < dict->count; i += 2)
         if (!strcmp(dict->items[i].text, key)) {
+            cmdr_unshare(dict);
             cmdr_free(&dict->items[i + 1]);
             dict->items[i + 1] = value;
+            deepen(dict->store, &value);
             return;
         }
     cmdr_push(dict, cmdr_text(key, strlen(key)));
@@ -304,11 +390,13 @@ typedef struct {
 typedef struct {
     word *words;
     size_t count;
+    int let; /* Its result also becomes the value of the name let declares. */
 } stage;
 
 typedef struct program {
     stage *stages;
     size_t count;
+    size_t lets; /* Stages with let set. */
 } program;
 
 /* A compiled block, shared by every value made from it. */
@@ -705,6 +793,40 @@ typedef struct {
 
 static int compile_body(const cmdr *repl, const char *line, scope *sc, program *pg,
                         char **error);
+static size_t min_arity(const cmdr_code *code);
+static size_t max_arity(const cmdr_code *code);
+static int arity_error(const char *name, const cmdr_code *code, size_t argc, char **error);
+
+/* Fail if command cannot take n arguments, a piped value included. */
+static int check_count(const cmdr_command *command, size_t n, char **error)
+{
+    if (command->value)
+        return n ? cmdr_error(error, "%s takes no arguments", command->name) : 0;
+    if (command->block) {
+        const cmdr_code *code = command->block->code;
+        return n >= min_arity(code) && n <= max_arity(code) ? 0
+            : arity_error(command->name, code, n, error);
+    }
+    const cmdr_args *args = &command->args;
+    return !args->checked || (n >= args->min && n <= args->max) ? 0
+        : cmdr_error(error, "usage: %s", command->usage ? command->usage : command->name);
+}
+
+/* Check the count of each stage of a compiled body and its sub-pipelines;
+ * nested blocks were checked when they compiled. input is set if the first
+ * stage receives a value. */
+static int check_counts(const cmdr *repl, const program *pg, int input, char **error)
+{
+    for (size_t i = 0; i < pg->count; ++i) {
+        const stage *s = &pg->stages[i];
+        for (size_t k = 0; k < s->count; ++k)
+            if (s->words[k].sub && check_counts(repl, s->words[k].pipeline, 0, error)) return 1;
+        if (s->count && !value_stage(s)
+            && check_count(cmdr_find(repl, s->words[0].text), s->count - 1 + (size_t)(i || input), error))
+            return 1;
+    }
+    return 0;
+}
 
 /* Length of a default at p: "" or '' for empty text, else a bare word. */
 static size_t default_length(const char *p, int *empty)
@@ -816,6 +938,11 @@ static int compile_block(const cmdr *repl, const char *text, scope *sc, cmdr_cod
             status = cmdr_error(error, "parameter $%s is never used", sc->names[i]);
             dispose(&code->body);
         }
+    /* After the unused check, whose error explains { (s) upper } better. */
+    if (!status && repl && check_counts(repl, &code->body, !code->declared, error)) {
+        status = 1;
+        dispose(&code->body);
+    }
     while (sc->count > outer) free(sc->names[--sc->count]);
     if (status) {
         free_defaults(code);
@@ -833,6 +960,8 @@ static int compile_body(const cmdr *repl, const char *line, scope *sc, program *
                         char **error)
 {
     if (parse(line, pg, error)) return 1;
+    size_t outer = sc->count; /* A let's name is visible to the stages after it. */
+    const cmdr_command *let = cmdr_find(&cmdr_pure, "let");
     for (size_t i = 0; i < pg->count; ++i) {
         stage *s = &pg->stages[i];
         for (size_t j = 0; j < s->count; ++j) {
@@ -883,9 +1012,30 @@ static int compile_body(const cmdr *repl, const char *line, scope *sc, program *
             cmdr_error(error, "unknown command: %s", s->words[0].text);
             goto fail;
         }
+        /* let NAME, or let VALUE NAME; check_counts rejects other counts. */
+        if (repl && s->count > 1 && cmdr_find(repl, s->words[0].text) == let) {
+            const word *w = &s->words[s->count - 1];
+            if (w->ref || w->block || w->sub || !*w->text || identifier(w->text) != strlen(w->text)) {
+                cmdr_error(error, "let: NAME must be a plain name");
+                goto fail;
+            }
+            sc->names = cmdr_realloc(sc->names, sc->count + 1, sizeof(*sc->names));
+            sc->used = cmdr_realloc(sc->used, sc->count + 1, sizeof(*sc->used));
+            sc->used[sc->count] = 0;
+            sc->names[sc->count++] = cmdr_strndup(w->text, strlen(w->text));
+            s->let = 1;
+            ++pg->lets;
+        }
     }
+    for (size_t k = outer; k < sc->count; ++k)
+        if (!sc->used[k]) {
+            cmdr_error(error, "let: $%s is never used", sc->names[k]);
+            goto fail;
+        }
+    while (sc->count > outer) free(sc->names[--sc->count]);
     return 0;
 fail:
+    while (sc->count > outer) free(sc->names[--sc->count]);
     dispose(pg);
     return 1;
 }
@@ -922,6 +1072,14 @@ static int evaluate(const cmdr *repl, const program *pg, const char *name, int l
                     cmdr_value *result, char **error)
 {
     *result = (cmdr_value){0};
+    /* Values that let names, after env's, in the order the stages bind them. */
+    cmdr_value *bound = NULL;
+    size_t borrowed = envc;
+    if (pg->lets) {
+        bound = cmdr_realloc(NULL, envc + pg->lets, sizeof(*bound));
+        if (envc) memcpy(bound, env, envc * sizeof(*bound));
+        env = bound;
+    }
     /* Each stage receives the previous stage's result first. The first
      * receives the input, unless it replaces it with a value stage. */
     int have = input && !value_stage(&pg->stages[0]);
@@ -972,7 +1130,9 @@ static int evaluate(const cmdr *repl, const program *pg, const char *name, int l
                 : (cmdr_value){.kind = CMDR_TEXT, .text = w->text};
         }
         if (!status) {
+            if (trace) trace(trace_data, call_depth, s->words[0].text, n, argv, NULL, 0);
             status = cmdr_call(repl, s->words[0].text, n, argv, &next, error);
+            if (trace) trace(trace_data, call_depth, s->words[0].text, n, argv, &next, status);
             if (status == CMDR_MISMATCH && line) frame(repl, s->words[0].text, n, argv, error);
         }
         while (nsubs) cmdr_free(&subs[--nsubs]);
@@ -981,6 +1141,7 @@ static int evaluate(const cmdr *repl, const program *pg, const char *name, int l
         cmdr_free(result);
         *result = next;
         have = 1;
+        if (!status && s->let && !(status = cmdr_clone(result, &bound[envc], error))) ++envc;
         if (status && name) { /* Name the defined command, giving a call chain. */
             char *inner = *error;
             cmdr_error(error, "%s: %s", name, inner ? inner : "command failed");
@@ -988,6 +1149,8 @@ static int evaluate(const cmdr *repl, const program *pg, const char *name, int l
         }
     }
     if (status) cmdr_free(result);
+    while (envc > borrowed) cmdr_free(&bound[--envc]);
+    free(bound);
     return status;
 }
 
@@ -1006,23 +1169,78 @@ static int check_map(const cmdr *repl, const program *pg, char **error)
             || cmdr_find(repl, "map") != map || at >= s->count)
             continue;
         const word *w = &s->words[at];
-        if (!w->ref && !w->block && !w->sub && !cmdr_find(repl, w->text))
-            return cmdr_error(error, "unknown command: %s", w->text);
+        if (w->ref || w->block || w->sub) continue;
+        const cmdr_command *command = cmdr_find(repl, w->text);
+        if (!command) return cmdr_error(error, "unknown command: %s", w->text);
+        /* It gets an item, then the words after it. */
+        if (check_count(command, s->count - at, error)) return 1;
     }
     return 0;
 }
 
-int cmdr_eval(const cmdr *repl, const char *line, cmdr_value *result, char **error)
+/* Compile a whole line, which has no input. */
+static int compile_line(const cmdr *repl, const char *line, program *pg, char **error)
 {
     *error = NULL;
-    *result = (cmdr_value){0};
     scope sc = {0};
-    program pg;
-    int failed = compile_body(repl, line, &sc, &pg, error);
+    int failed = compile_body(repl, line, &sc, pg, error);
     free(sc.names);
     free(sc.used); /* compile_block grew it. */
-    if (failed) return 1;
-    if (repl && check_map(repl, &pg, error)) { dispose(&pg); return 1; }
+    if (!failed && repl && (check_counts(repl, pg, 0, error) || check_map(repl, pg, error))) {
+        dispose(pg);
+        return 1;
+    }
+    return failed;
+}
+
+/* Run a checked line's bindings, and nothing else it does. A name or PATH
+ * another stage computes is unknown here: as and def then bind nothing, and
+ * an import or load is an error, since later names may come from it. */
+static int declare(const cmdr *repl, const void *session, const program *pg, char **error)
+{
+    for (size_t i = 0; i < pg->count && pg->stages[i].count; ++i) {
+        const stage *s = &pg->stages[i];
+        const cmdr_command *c = s->words[0].ref ? NULL : cmdr_find(repl, s->words[0].text);
+        if (!c || !c->run || c->user != session) continue;
+        const char *name = c->name;
+        int as = !strcmp(name, "as"), def = !strcmp(name, "def");
+        /* as VALUE NAME and def NAME BLOCK; DOC is not evaluated. */
+        size_t first = as && !i ? 2 : 1, last = as ? first : def ? 1 : s->count - 1;
+        int literal = as || !i;
+        for (size_t k = first; k <= last; ++k)
+            if (s->words[k].ref || s->words[k].sub || s->words[k].block) literal = 0;
+        if (!literal && (as || def)) continue;
+        if (!literal) return cmdr_error(error, "%s: cannot check a computed argument", name);
+        cmdr_value *argv = cmdr_realloc(NULL, s->count, sizeof(*argv)), result;
+        size_t n = 0;
+        if (as) argv[n++] = (cmdr_value){.kind = CMDR_TEXT, .text = ""};
+        for (size_t k = first; k <= last; ++k)
+            argv[n++] = (cmdr_value){.kind = CMDR_TEXT, .text = s->words[k].text};
+        if (def && s->words[2].block)
+            argv[n++] = (cmdr_value){.kind = CMDR_BLOCK, .text = s->words[2].text,
+                                     .code = s->words[2].code};
+        int status = cmdr_call(repl, name, n, argv, &result, error);
+        cmdr_free(&result);
+        free(argv);
+        if (status) return status;
+    }
+    return 0;
+}
+
+int cmdr_declare(const cmdr *repl, const void *session, const char *line, char **error)
+{
+    program pg;
+    if (compile_line(repl, line, &pg, error)) return 1;
+    int status = declare(repl, session, &pg, error);
+    dispose(&pg);
+    return status;
+}
+
+int cmdr_eval(const cmdr *repl, const char *line, cmdr_value *result, char **error)
+{
+    *result = (cmdr_value){0};
+    program pg;
+    if (compile_line(repl, line, &pg, error)) return 1;
     /* A line, such as a module's run by import from a block, binds at its own top level. */
     unsigned outer = block_depth;
     block_depth = 0;
@@ -1034,12 +1252,8 @@ int cmdr_eval(const cmdr *repl, const char *line, cmdr_value *result, char **err
 
 int cmdr_check_syntax(const char *line, char **error)
 {
-    *error = NULL;
-    scope sc = {0};
     program pg;
-    int failed = compile_body(NULL, line, &sc, &pg, error);
-    free(sc.names);
-    free(sc.used);
+    int failed = compile_line(NULL, line, &pg, error);
     if (!failed) dispose(&pg);
     return failed;
 }

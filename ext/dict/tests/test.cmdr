@@ -26,3 +26,12 @@ text "a=1\nb=2" | lines | map split = | dict.from-items | dict.get b | equals 2
 # nonempty mismatches on an empty dict.
 or { () dict.of | nonempty } empty | equals empty
 dict.of | dict.count | equals 0
+dict.of a $(dict.of b 1) | dict.get a b | equals 1
+or { () dict.of a $(dict.of b 1) | dict.get a c } none | equals none
+try { () dict.of a 1 | dict.get a b } { (e) $e } | contains 'expected a dict'
+dict.of a 1 b 2 | dict.map { (k v x) concat $k $v $x } ! | dict.values | join , | equals a1!,b2!
+try { () dict.of a 1 | dict.map { (k v) lt $v $k } | dict.count } { (e) $e } | contains 'dict.map key a:'
+# A copy that changes does not change the original.
+dict.of a 1 | as original
+dict.set $original b 2 | dict.set a 3 | dict.values | join , | equals 3,2
+dict.values $original | join , | equals 1

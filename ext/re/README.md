@@ -25,6 +25,8 @@ Empty matches follow sed's `s///g`: `re.replace abc 'x*' -` is `-a-b-c-`. `re.al
 
 The word anchors `\<`, `\>`, `\b`, and `\B` work on glibc and macOS. Each search after the first sees the byte before it, so they hold mid-text: `re.replace aa '\<a' X` is `Xa`. Backreferences `\1` to `\8` work in REGEX; `\9` is an error.
 
-REGEX goes to `regcomp` unchecked, so a hostile one can take gigabytes or minutes; see [Text and numbers](../../README.md#text-and-numbers).
+macOS and glibc read some constructs differently, so they are errors, as in `matches`; see [Text and numbers](../../README.md#text-and-numbers).
+
+`regcomp` bounds neither memory nor time, so a hostile one can take gigabytes or minutes; see [Text and numbers](../../README.md#text-and-numbers).
 
 `matches` tests for a match but cannot return one, so extraction needs C.

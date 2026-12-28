@@ -14,6 +14,31 @@
 #include "editor.h"
 #endif
 
+/* exit was called: main returns exit_status. */
+static int exiting, exit_status;
+
+/* exit [STATUS]: end cmdr. The interrupt flag stops the line and the script,
+ * since try and retry do not catch it. */
+static int exit_command(const cmdr *repl, void *user, size_t argc, const cmdr_value *argv,
+                        cmdr_value *result, char **error)
+{
+    size_t n = 0;
+    if (argc > 1) return cmdr_error(error, "usage: exit [STATUS]");
+    if (argc && cmdr_natural(&argv[0], &n, error)) return 1;
+    if (n > 255) return cmdr_error(error, "exit: STATUS %zu is above 255", n);
+    exiting = 1;
+    exit_status = (int)n;
+    cmdr_interrupt(1);
+    return cmdr_error(error, "exit");
+}
+
+/* Only the executable has exit; a library host decides when it ends. */
+static const cmdr_command commands[] = {
+    {.name = "exit", .usage = "exit [STATUS]", .args = CMDR_ARGS(0, 1),
+     .docstring = "End cmdr with STATUS, 0 to 255; default 0", .run = exit_command, .text = 1},
+};
+static const cmdr table = {commands, 1, &cmdr_primitives};
+
 static int evaluate(cmdr_session *session, const char *line)
 {
     cmdr_value value;
@@ -21,8 +46,8 @@ static int evaluate(cmdr_session *session, const char *line)
     int status = cmdr_session_eval(session, line, &value, &error);
     if (!status) status = cmdr_renderable(&value, &error);
     fflush(stdout); /* Keep errors in order with earlier output. */
-    if (status) fprintf(stderr, "cmdr: %s\n", error ? error : "command failed");
-    else if (cmdr_print(&value, stdout)) { fprintf(stderr, "cmdr: output failed\n"); status = 1; }
+    if (status && !exiting) fprintf(stderr, "cmdr: %s\n", error ? error : "command failed");
+    else if (!status && cmdr_print(&value, stdout)) { fprintf(stderr, "cmdr: output failed\n"); status = 1; }
     cmdr_free(&value);
     free(error);
     return status;
@@ -44,7 +69,7 @@ static int load(cmdr_session *session, const char *path, size_t argc, char **arg
         fclose(file);
     }
     fflush(stdout);
-    if (status) fprintf(stderr, "cmdr: %s\n", error);
+    if (status && !exiting) fprintf(stderr, "cmdr: %s\n", error);
     free(error);
     return status;
 }
@@ -180,6 +205,47 @@ static int format_main(int argc, char **argv)
     return status;
 }
 
+/* --trace: "+ COMMAND ARGS" before each call, "= RESULT" after, on stderr. */
+static void trace_call(void *data, unsigned depth, const char *name, size_t argc,
+                       const cmdr_value *argv, const cmdr_value *result, int status)
+{
+    fflush(stdout); /* In order with output so far. */
+    fprintf(stderr, "%*s%s", (int)depth * 2, "", result ? "=" : "+");
+    if (!result) fprintf(stderr, " %s", name);
+    for (size_t i = 0; i < (result ? 1 : argc); ++i) {
+        char *text = cmdr_describe(result ? result : &argv[i]);
+        fprintf(stderr, " %s", status == CMDR_MISMATCH ? "mismatch" : status ? "error" : text);
+        free(text);
+    }
+    fputc('\n', stderr);
+}
+
+/* cmdr --check: check each FILE in its own session, running none. */
+static int check_main(const char *prelude, int argc, char **argv)
+{
+    int status = 0;
+    for (int i = 0; i < argc; ++i) {
+        cmdr_session *session = cmdr_session_open(&table, 1, NULL);
+        char **modules = add_extensions(session), *error = NULL;
+        int failed = load(session, prelude, 0, NULL);
+        FILE *in = failed ? NULL : fopen(argv[i], "r");
+        if (in) {
+            failed = cmdr_session_check(session, in, argv[i], &error);
+            fclose(in);
+            if (failed) fprintf(stderr, "cmdr: %s\n", error);
+            free(error);
+        } else if (!failed) {
+            fprintf(stderr, "cmdr: %s: %s\n", argv[i], strerror(errno));
+            failed = 1;
+        }
+        if (failed) status = 1;
+        cmdr_session_close(session);
+        for (char **name = modules; *name; ++name) free(*name);
+        free(modules);
+    }
+    return status;
+}
+
 /* The whole pipeline is `quit` or `exit`, ignoring surrounding blanks. */
 static int quits(const char *pipeline)
 {
@@ -278,9 +344,14 @@ int main(int argc, char **argv)
     int user = argc > 1 && !strcmp(argv[1], "--user");
     argc -= user;
     argv += user;
+    int trace = argc > 1 && !strcmp(argv[1], "--trace");
+    argc -= trace;
+    argv += trace;
     int command = argc > 1 && !strcmp(argv[1], "-c");
-    if ((command && argc != 3) || (!command && argc > 1 && argv[1][0] == '-')) {
-        fprintf(stderr, "usage: cmdr [--user] [-c PIPELINE | FILE [ARG ...]]\n"
+    int check = !trace && argc > 2 && !strcmp(argv[1], "--check") && argv[2][0] != '-';
+    if ((command && argc != 3) || (!command && !check && argc > 1 && argv[1][0] == '-')) {
+        fprintf(stderr, "usage: cmdr [--user] [--trace] [-c PIPELINE | FILE [ARG ...]]\n"
+                        "       cmdr [--user] --check FILE ...\n"
                         "       cmdr --fmt [--flat] [--check | -w] [FILE ...]\n       cmdr --version\n");
         return 2;
     }
@@ -302,9 +373,15 @@ int main(int argc, char **argv)
     /* An ignored SIGCHLD survives exec and makes the kernel reap children,
      * so run's waitpid would fail. */
     signal(SIGCHLD, SIG_DFL);
-    cmdr_session *session = cmdr_session_open(&cmdr_primitives, 1, stdout);
+    if (check) {
+        int failed = check_main(path, argc - 2, argv + 2);
+        free(path);
+        return failed;
+    }
+    cmdr_session *session = cmdr_session_open(&table, 1, stdout);
     char **modules = add_extensions(session);
     int status = load(session, path, 0, NULL);
+    if (trace) cmdr_set_trace(trace_call, NULL); /* Not the prelude. */
     if (!status) {
         if (command) {
             status = evaluate_lines(session, argv[2]);
@@ -322,6 +399,7 @@ int main(int argc, char **argv)
     for (char **name = modules; *name; ++name) free(*name);
     free(modules);
     free(path);
+    if (exiting && !received) return fflush(stdout) ? 1 : exit_status;
     if (cmdr_interrupted()) { /* So a calling shell sees the interrupt and stops. */
         int sig = received ? received : SIGINT; /* An extension may set the flag. */
         fflush(stdout);

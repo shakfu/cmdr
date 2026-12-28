@@ -10,7 +10,7 @@ Read stdin and write stdout or stderr while a line runs. A line's result prints 
 | `io.eprint VALUE` | As `io.print`, to stderr. |
 | `io.etee VALUE` | As `io.tee`, to stderr. |
 
-`each`, `fold`, and `fs.each-line` fail when a block returns nothing, so `io.print` belongs at the end of a line. Inside a block, use `io.tee`. To print each match of a log as it arrives without printing the list again at the end, count the matches:
+`each`, `fold`, and `fs.each-line` fail when a block returns nothing, so inside their blocks use `io.tee`. `for` takes a block that returns nothing: `for { (x) io.print $x }`. To print each match of a log as it arrives without printing the list again at the end, count the matches:
 
 ```text
 cmdr> import fs

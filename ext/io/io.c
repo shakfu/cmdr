@@ -64,15 +64,15 @@ COMMAND(input_command)
 }
 
 static const cmdr_command commands[] = {
-    {.name = "input", .usage = "input [PROMPT]", .docstring = "Read a line from stdin, after writing PROMPT to stderr",
+    {.name = "input", .usage = "input [PROMPT]", .args = CMDR_ARGS(0, 1), .docstring = "Read a line from stdin, after writing PROMPT to stderr",
      .run = input_command, .text = 1},
-    {.name = "print", .usage = "print VALUE", .docstring = "Write VALUE to stdout now; return nothing",
+    {.name = "print", .usage = "print VALUE", .args = CMDR_ARGS(1, 1), .docstring = "Write VALUE to stdout now; return nothing",
      .run = print_command},
-    {.name = "tee", .usage = "tee VALUE", .docstring = "Write VALUE to stdout now; return VALUE",
+    {.name = "tee", .usage = "tee VALUE", .args = CMDR_ARGS(1, 1), .docstring = "Write VALUE to stdout now; return VALUE",
      .run = tee_command},
-    {.name = "eprint", .usage = "eprint VALUE", .docstring = "Write VALUE to stderr now; return nothing",
+    {.name = "eprint", .usage = "eprint VALUE", .args = CMDR_ARGS(1, 1), .docstring = "Write VALUE to stderr now; return nothing",
      .run = eprint_command},
-    {.name = "etee", .usage = "etee VALUE", .docstring = "Write VALUE to stderr now; return VALUE",
+    {.name = "etee", .usage = "etee VALUE", .args = CMDR_ARGS(1, 1), .docstring = "Write VALUE to stderr now; return VALUE",
      .run = etee_command},
 };
 const cmdr cmdr_ext_io = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

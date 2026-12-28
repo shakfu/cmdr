@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700 /* POSIX-2008 with XSI, for strptime. */
 #include "cmdr.h"
 
 #include <math.h>
@@ -69,6 +69,52 @@ static int format(int utc, const char *name, size_t argc, const cmdr_value *argv
 COMMAND(local_command) { return format(0, "time.local", argc, argv, result, error); }
 COMMAND(utc_command) { return format(1, "time.utc", argc, argv, result, error); }
 
+/* Days from 1970-01-01 to a proleptic Gregorian date; month is 0 to 11. */
+static long long days_from_civil(long long year, int month, int day)
+{
+    year -= month < 2; /* Years start in March, so a leap day ends one. */
+    long long era = (year >= 0 ? year : year - 399) / 400, of_era = year - era * 400;
+    long long of_year = (153 * ((month + 10) % 12) + 2) / 5 + day - 1;
+    return era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468;
+}
+
+/* strptime to epoch seconds: all of TEXT must match FORMAT. */
+static int parse(int utc, const char *name, size_t argc, const cmdr_value *argv,
+                 cmdr_value *result, char **error)
+{
+    if (argc != 2) return cmdr_error(error, "usage: %s TEXT FORMAT", name);
+    const char *text = cmdr_text_of(&argv[0]), *spec = cmdr_text_of(&argv[1]);
+    /* Platforms disagree on whether these move the result. */
+    for (const char *p = spec; (p = strchr(p, '%')) && p[1]; p += 2)
+        if (strchr("zZs", p[1])) return cmdr_error(error, "%s: FORMAT cannot use %%%c", name, p[1]);
+    struct tm parts = {.tm_year = 70, .tm_mday = 1};
+    const char *end = strptime(text, spec, &parts);
+    if (!end || *end) return cmdr_error(error, "%s: %s does not match %s", name, text, spec);
+    static const int lengths[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    long long year = parts.tm_year + 1900LL;
+    int leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    if (parts.tm_mday > lengths[parts.tm_mon] + (parts.tm_mon == 1 && leap))
+        return cmdr_error(error, "%s: %s is not a date", name, text);
+    long long epoch;
+    if (utc) {
+        epoch = days_from_civil(year, parts.tm_mon, parts.tm_mday) * 86400
+            + parts.tm_hour * 3600LL + parts.tm_min * 60LL + parts.tm_sec;
+    } else {
+        parts.tm_isdst = -1;
+        struct tm check;
+        time_t when = mktime(&parts);
+        /* -1 is also a valid time, so check that it reads back. */
+        if (when == (time_t)-1 && (!localtime_r(&when, &check) || check.tm_min != parts.tm_min))
+            return cmdr_error(error, "%s: %s is out of range", name, text);
+        epoch = (long long)when;
+    }
+    char out[32];
+    *result = cmdr_text(out, (size_t)snprintf(out, sizeof(out), "%lld", epoch));
+    return 0;
+}
+COMMAND(parse_command) { return parse(0, "time.parse", argc, argv, result, error); }
+COMMAND(parse_utc_command) { return parse(1, "time.parse-utc", argc, argv, result, error); }
+
 static double monotonic(void)
 {
     struct timespec t;
@@ -92,11 +138,13 @@ COMMAND(sleep_command)
     return 0;
 }
 
-#define TEXT(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f, .text = 1}
+#define TEXT(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f, .text = 1}
 static const cmdr_command commands[] = {
-    TEXT("now", "now", "Return the time in epoch seconds", now_command),
-    TEXT("local", "local [EPOCH] FORMAT", "Format a time with strftime, in local time", local_command),
-    TEXT("utc", "utc [EPOCH] FORMAT", "Format a time with strftime, in UTC", utc_command),
-    TEXT("sleep", "sleep SECONDS", "Wait SECONDS, a number; Ctrl-C ends the wait", sleep_command),
+    TEXT("now", "now", 0, 0, "Return the time in epoch seconds", now_command),
+    TEXT("local", "local [EPOCH] FORMAT", 1, 2, "Format a time with strftime, in local time", local_command),
+    TEXT("utc", "utc [EPOCH] FORMAT", 1, 2, "Format a time with strftime, in UTC", utc_command),
+    TEXT("parse", "parse TEXT FORMAT", 2, 2, "Return the epoch seconds of a local time, read with strptime", parse_command),
+    TEXT("parse-utc", "parse-utc TEXT FORMAT", 2, 2, "Return the epoch seconds of a UTC time, read with strptime", parse_utc_command),
+    TEXT("sleep", "sleep SECONDS", 1, 1, "Wait SECONDS, a number; Ctrl-C ends the wait", sleep_command),
 };
 const cmdr cmdr_ext_time = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

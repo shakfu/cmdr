@@ -388,23 +388,23 @@ COMMAND(sample_command)
     return status;
 }
 
-#define TEXT(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f, .text = 1}
-#define VALUE(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f}
+#define TEXT(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f, .text = 1}
+#define VALUE(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f}
 static const cmdr_command commands[] = {
-    TEXT("seed", "seed N", "Seed the generator, as Python's random.seed(N)",
+    TEXT("seed", "seed N", 1, 1, "Seed the generator, as Python's random.seed(N)",
          seed_command),
-    TEXT("random", "random", "Return a number in [0, 1)", random_command),
-    TEXT("int", "int A B", "Return an integer from A to B inclusive", int_command),
-    TEXT("uniform", "uniform A B", "Return a number between A and B",
+    TEXT("random", "random", 0, 0, "Return a number in [0, 1)", random_command),
+    TEXT("int", "int A B", 2, 2, "Return an integer from A to B inclusive", int_command),
+    TEXT("uniform", "uniform A B", 2, 2, "Return a number between A and B",
          uniform_command),
-    TEXT("gauss", "gauss MU SIGMA",
+    TEXT("gauss", "gauss MU SIGMA", 2, 2,
          "Return a normally distributed number with mean MU", gauss_command),
-    VALUE("choice", "choice LIST_OR_LINES", "Return one item", choice_command),
-    VALUE("choices", "choices LIST_OR_LINES K [WEIGHTS]",
+    VALUE("choice", "choice LIST_OR_LINES", 1, 1, "Return one item", choice_command),
+    VALUE("choices", "choices LIST_OR_LINES K [WEIGHTS]", 2, 3,
           "List K items, with replacement, in proportion to WEIGHTS", choices_command),
-    VALUE("shuffle", "shuffle LIST_OR_LINES", "List the items in random order",
+    VALUE("shuffle", "shuffle LIST_OR_LINES", 1, 1, "List the items in random order",
           shuffle_command),
-    VALUE("sample", "sample LIST_OR_LINES K", "List K distinct items",
+    VALUE("sample", "sample LIST_OR_LINES K", 2, 2, "List K distinct items",
           sample_command),
 };
 const cmdr cmdr_ext_random = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

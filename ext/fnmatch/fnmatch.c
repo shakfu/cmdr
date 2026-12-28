@@ -20,7 +20,7 @@ static int match_command(const cmdr *repl, void *user, size_t argc, const cmdr_v
 }
 
 static const cmdr_command commands[] = {
-    {.name = "match", .usage = "match NAME PATTERN",
+    {.name = "match", .usage = "match NAME PATTERN", .args = CMDR_ARGS(2, 2),
      .docstring = "Return NAME if it matches the shell-style PATTERN", .run = match_command, .text = 1},
 };
 const cmdr cmdr_ext_fnmatch = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

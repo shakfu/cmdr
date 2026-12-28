@@ -21,6 +21,12 @@
 
 static int compile(regex_t *re, const char *pattern, const char *name, char **error)
 {
+    char *problem;
+    if (cmdr_check_regex(pattern, &problem)) {
+        cmdr_error(error, "%s: invalid regex '%s': %s", name, pattern, problem);
+        free(problem);
+        return 1;
+    }
     int rc = regcomp(re, pattern, FLAGS);
     if (!rc) return 0;
     char message[128];
@@ -221,13 +227,13 @@ COMMAND(replace_command)
                 cmdr_text_of(&argv[2]), result, error);
 }
 
-#define TEXT(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f, .text = 1}
+#define TEXT(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f, .text = 1}
 static const cmdr_command commands[] = {
-    TEXT("find", "find TEXT REGEX", "Return the first match", find_command),
-    TEXT("groups", "groups TEXT REGEX", "List the first match and its groups", groups_command),
-    TEXT("all", "all TEXT REGEX", "List all nonempty matches", all_command),
-    TEXT("split", "split TEXT REGEX", "Split at nonempty matches", split_command),
-    TEXT("replace", "replace TEXT REGEX REPLACEMENT",
+    TEXT("find", "find TEXT REGEX", 2, 2, "Return the first match", find_command),
+    TEXT("groups", "groups TEXT REGEX", 2, 2, "List the first match and its groups", groups_command),
+    TEXT("all", "all TEXT REGEX", 2, 2, "List all nonempty matches", all_command),
+    TEXT("split", "split TEXT REGEX", 2, 2, "Split at nonempty matches", split_command),
+    TEXT("replace", "replace TEXT REGEX REPLACEMENT", 3, 3,
          "Replace all matches; \\1 inserts group 1", replace_command),
 };
 const cmdr cmdr_ext_re = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

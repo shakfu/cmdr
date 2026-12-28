@@ -26,8 +26,8 @@ typedef struct cmdr_code cmdr_code;
 /* libcmdr's own sources see the layout; src/cmdr.c checks that it matches the
  * public size and alignment. A block's text is its source, its items the
  * values it captured, and code its compiled form, shared by copies. A dict's
- * items alternate text keys and values. capacity is the slots allocated in
- * items, kept by cmdr_push; 0 means exactly count. Two definitions of one tag
+ * items alternate text keys and values. store owns items, which copies share;
+ * NULL means they are borrowed, as a running block's captured values are. Two definitions of one tag
  * are safe only while no translation unit, LTO included, sees both. */
 typedef struct cmdr_value {
     cmdr_kind kind;
@@ -35,7 +35,7 @@ typedef struct cmdr_value {
     struct cmdr_value *items;
     size_t count;
     cmdr_code *code;
-    size_t capacity;
+    struct cmdr_store *store;
 } cmdr_value;
 #else
 typedef struct cmdr_value {
@@ -52,6 +52,16 @@ typedef struct cmdr cmdr;
 typedef int (*cmdr_fn)(const cmdr *repl, void *user, size_t argc, const cmdr_value *argv,
                        cmdr_value *result, char **error);
 
+/* How many arguments a command takes, a piped value included. A line that
+ * gives another number fails before any stage runs. {0} leaves the count to
+ * the command's own check. */
+typedef struct {
+    size_t min, max;
+    int checked;
+} cmdr_args;
+#define CMDR_ANY ((size_t)-1)
+#define CMDR_ARGS(min, max) {(min), (max), 1}
+
 typedef struct {
     const char *name;
     const char *usage;     /* Syntax shown by help; NULL shows the name. */
@@ -63,6 +73,7 @@ typedef struct {
     /* A constant, as as makes: calling the command returns a copy, and $NAME
      * refers to it. It must outlive every line compiled against it. */
     const cmdr_value *value;
+    cmdr_args args; /* For run; a block's and a value's are known. */
 } cmdr_command;
 
 /* A command table searched before its parent. */
@@ -73,7 +84,8 @@ struct cmdr {
 };
 
 /* Commands written in C; composed ones are defs in prelude.cmdr. cmdr_pure
- * omits read, write, append, files, run, run-in, run-with, run-all, and spawn. */
+ * omits read, write, append, files, run, run-in, run-line, run-with, run-live,
+ * run-all, and spawn. */
 extern const cmdr cmdr_primitives, cmdr_pure;
 
 /* Allocation failure calls the out-of-memory handler, then exits the process
@@ -85,6 +97,13 @@ void *cmdr_realloc(void *p, size_t count, size_t size);
  * before any thread evaluates; NULL restores the default. */
 void cmdr_set_out_of_memory(void (*handler)(void *data, size_t size), void *data);
 char *cmdr_strndup(const char *text, size_t n);
+
+/* Call fn around each command a pipeline runs: before, with result NULL, then
+ * after, with its result and status. depth is the calls in progress. It is
+ * process-wide; set it before any thread evaluates. NULL turns it off. */
+typedef void (*cmdr_trace_fn)(void *data, unsigned depth, const char *name, size_t argc,
+                              const cmdr_value *argv, const cmdr_value *result, int status);
+void cmdr_set_trace(cmdr_trace_fn fn, void *data);
 
 /* Set or clear the interrupt flag. While it is set, cmdr_call fails with
  * "interrupted", try does not catch it, and run stops its program with
@@ -114,10 +133,12 @@ cmdr_value cmdr_text(const char *text, size_t n);
 cmdr_value cmdr_text_owned(char *text);
 cmdr_value cmdr_list(void);
 cmdr_value cmdr_dict(void);
-/* Move item into list, doubling its capacity when full. */
+/* Move item into list, doubling its capacity when full. Other copies of list
+ * do not change. */
 void cmdr_push(cmdr_value *list, cmdr_value item);
 void cmdr_free(cmdr_value *value);
-/* Fails on values nested too deeply, which bounds recursion elsewhere. */
+/* Copies share a list's or dict's items, so this takes constant time for them.
+ * Fails on values nested too deeply, which bounds recursion elsewhere. */
 int cmdr_clone(const cmdr_value *value, cmdr_value *out, char **error);
 /* Write text as is, list items each followed by a newline, and dict entries
  * as KEY, a tab, VALUE, and a newline. A dict that cmdr_renderable rejects
@@ -146,6 +167,11 @@ int cmdr_natural(const cmdr_value *value, size_t *n, char **error);
 char *cmdr_describe(const cmdr_value *value);
 /* Set *error to a formatted, malloc-owned message and return 1. */
 int cmdr_error(char **error, const char *format, ...);
+
+/* Fail if regex, a POSIX extended one, uses what macOS and glibc read
+ * differently: escapes such as \d, "(?", or a repeated repetition such as *?.
+ * regcomp checks the rest. */
+int cmdr_check_regex(const char *regex, char **error);
 
 const cmdr_command *cmdr_find(const cmdr *repl, const char *name);
 int cmdr_call(const cmdr *repl, const char *name, size_t argc,
@@ -232,6 +258,12 @@ int cmdr_session_load(cmdr_session *session, FILE *in, const char *path, char **
 /* cmdr_session_load, with argv as the script's script-args. */
 int cmdr_session_load_args(cmdr_session *session, FILE *in, const char *path, size_t argc,
                            const char *const *argv, char **error);
+/* Check a script without running it: each pipeline's syntax, names, and
+ * argument counts, as cmdr_session_eval does before its first stage. Only def,
+ * as, import, from, and load act, and the scripts the last three name are
+ * checked, not run. A name as binds stands for empty text. Afterwards the
+ * session holds those names, so use it only to check, then close it. */
+int cmdr_session_check(cmdr_session *session, FILE *in, const char *path, char **error);
 /* Evaluate a script held in memory, as cmdr_session_load does; name is its
  * path in messages. */
 int cmdr_session_source(cmdr_session *session, const char *source, const char *name,
@@ -248,5 +280,19 @@ void cmdr_session_add_source(cmdr_session *session, const char *name, const char
  * src/prelude-effects.cmdr in a session with effects. Then the host's own
  * tables go in front of it, so they shadow it; later definitions shadow them. */
 int cmdr_session_prelude(cmdr_session *session, char **error);
+
+#ifdef CMDR_INTERNAL
+/* Give value its own items, before changing them in place. */
+#ifdef __GNUC__
+__attribute__((visibility("hidden")))
+#endif
+void cmdr_unshare(cmdr_value *value);
+/* Check line as cmdr_eval does, then run only its bindings: def, as, and
+ * session's import, from, and load. */
+#ifdef __GNUC__
+__attribute__((visibility("hidden")))
+#endif
+int cmdr_declare(const cmdr *repl, const void *session, const char *line, char **error);
+#endif
 
 #endif

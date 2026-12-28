@@ -55,6 +55,7 @@ struct cmdr_session {
     cmdr base;
     cmdr_command builtins[9];
     int effects;
+    int checking; /* Scripts are checked, not run; see cmdr_session_check. */
     FILE *out;
     const cmdr *host; /* The host's commands, ending in the primitives. */
     definition *nodes;
@@ -214,6 +215,10 @@ static int help_command(const cmdr *repl, void *user, size_t argc, const cmdr_va
             const cmdr *group = groups[pass ? ngroups - 1 - k : k];
             int def = group->count && defined(&group->commands[0]);
             if (def != (int)pass) continue;
+            /* A host's table is also in front of the prelude; list it once. */
+            size_t again = k + 1;
+            while (again < ngroups && groups[again]->commands != group->commands) ++again;
+            if (!pass && again < ngroups) continue;
             /* A script's layers shadow the built-ins, which list in their place. */
             if (group->count && script_command(&group->commands[0])) continue;
             for (size_t i = 0; i < group->count; ++i) {
@@ -543,7 +548,7 @@ static definition *bind(cmdr_session *session, const cmdr_command *command, char
     node->commands[0] = (cmdr_command){.name = name, .usage = usage,
                                        .docstring = cmdr_strndup(doc, strlen(doc)),
                                        .block = command->block, .value = command->value,
-                                       .text = command->text};
+                                       .text = command->text, .args = command->args};
     if (command->run) {
         node->commands[0].run = forward_command;
         node->commands[0].user = (void *)(command->run == forward_command ? command->user
@@ -747,30 +752,30 @@ cmdr_session *cmdr_session_open(const cmdr *commands, int effects, FILE *out)
     cmdr_session *s = cmdr_realloc(NULL, 1, sizeof(*s));
     *s = (cmdr_session){
         .builtins = {
-            {.name = "help", .usage = "help [NAME]",
+            {.name = "help", .usage = "help [NAME]", .args = CMDR_ARGS(0, 1),
              .docstring = "Show commands, or NAME's full usage and documentation",
              .run = help_command, .text = 1},
-            {.name = "def", .usage = "def NAME BLOCK [DOC]",
+            {.name = "def", .usage = "def NAME BLOCK [DOC]", .args = CMDR_ARGS(2, 3),
              .docstring = "Define a command; it may shadow others", .run = def_command, .user = s},
-            {.name = "script-file", .usage = "script-file",
+            {.name = "script-file", .usage = "script-file", .args = CMDR_ARGS(0, 0),
              .docstring = "Return the path of the script file this code is written in",
              .run = script_file_command},
-            {.name = "script-dir", .usage = "script-dir",
+            {.name = "script-dir", .usage = "script-dir", .args = CMDR_ARGS(0, 0),
              .docstring = "Return the directory of the script file this code is written in",
              .run = script_dir_command},
-            {.name = "script-args", .usage = "script-args",
+            {.name = "script-args", .usage = "script-args", .args = CMDR_ARGS(0, 0),
              .docstring = "Return the arguments of the script file this code is written in",
              .run = script_args_command},
-            {.name = "as", .usage = "as VALUE NAME [DOC]",
+            {.name = "as", .usage = "as VALUE NAME [DOC]", .args = CMDR_ARGS(2, 3),
              .docstring = "Bind VALUE to NAME, a command for later lines",
              .run = as_command, .user = s},
-            {.name = "import", .usage = "import NAME [as ALIAS]",
+            {.name = "import", .usage = "import NAME [as ALIAS]", .args = CMDR_ARGS(1, 3),
              .docstring = "Run module NAME once; bind its definitions as NAME.DEF",
              .run = import_command, .user = s, .text = 1},
-            {.name = "from", .usage = "from NAME import DEF [as ALIAS] ...",
+            {.name = "from", .usage = "from NAME import DEF [as ALIAS] ...", .args = CMDR_ARGS(3, CMDR_ANY),
              .docstring = "Run module NAME once; bind each DEF unqualified, if the name is new",
              .run = from_command, .user = s, .text = 1},
-            {.name = "load", .usage = "load PATH [ARG ...]",
+            {.name = "load", .usage = "load PATH [ARG ...]", .args = CMDR_ARGS(1, CMDR_ANY),
              .docstring = "Run a script in this session, with arguments; PATH is relative to the cwd",
              .run = load_command, .user = s, .text = 1},
         },
@@ -927,6 +932,14 @@ int cmdr_session_load_args(cmdr_session *session, FILE *in, const char *path, si
     return status;
 }
 
+int cmdr_session_check(cmdr_session *session, FILE *in, const char *path, char **error)
+{
+    session->checking = 1;
+    int status = cmdr_session_load(session, in, path, error);
+    session->checking = 0;
+    return status;
+}
+
 static int run_script(cmdr_session *session, FILE *in, const char *path, char **error)
 {
     *error = NULL;
@@ -948,9 +961,10 @@ static int run_script(cmdr_session *session, FILE *in, const char *path, char **
         }
         if (!used) break;
         used = 0;
-        cmdr_value value;
+        cmdr_value value = {0};
         char *inner;
-        status = cmdr_session_eval(session, pipeline, &value, &inner);
+        status = session->checking ? cmdr_declare(session->head.parent, session, pipeline, &inner)
+                                   : cmdr_session_eval(session, pipeline, &value, &inner);
         if (!status && session->out) status = cmdr_renderable(&value, &inner);
         if (!status && session->out && cmdr_print(&value, session->out))
             status = cmdr_error(&inner, "output failed");

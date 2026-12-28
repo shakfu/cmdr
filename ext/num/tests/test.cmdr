@@ -18,3 +18,12 @@ num.ceil -0.5 | equals 0
 num.round 2.5 | equals 3
 num.round -2.5 | equals -3
 num.abs -4 | equals 4
+num.round 3.14159 2 | equals 3.14
+num.round 2.675 2 | equals 2.67
+num.round -0.001 2 | equals 0
+num.round 1e300 2 | equals 1e+300
+num.round 1.5e-20 21 | equals 1.5e-20
+num.pow 2 10 | equals 1024
+num.sqrt 2 | num.pow 2 | num.round 12 | equals 2
+list $(list 0 -1) $(list -8 0.5) $(list 10 999) | each { (p) try { () num.pow $(first $p) $(last $p) } error } | uniq | join , | equals error
+try { () num.sqrt -1 } { (e) $e } | contains 'below 0'

@@ -1,12 +1,13 @@
 # dict
 
-Dicts: text keys mapped to values, in insertion order, as Python 3.7 dicts. A dict comes only from these commands and `json.to-dict`; no literal and no other command makes one. Commands return a new dict; values are constant.
+Dicts: text keys mapped to values, in insertion order, as Python 3.7 dicts. A dict comes only from commands in modules, such as these, `json.to-dict`, and `json.load`; no literal and no other command makes one. Commands return a new dict; values are constant.
 
 | Command | Result | Python |
 |-|-|-|
 | `dict.of [KEY VALUE ...]` | A dict. A repeated KEY keeps its first place and its last VALUE. | `dict(...)` |
 | `dict.from-items LIST` | A dict of a list of KEY VALUE pairs. | `dict(pairs)` |
-| `dict.get DICT KEY` | The value under KEY. A mismatch if there is none. | `d[k]` |
+| `dict.get DICT KEY [KEY ...]` | The value under KEY; with more KEYs, the value under each in turn, in nested dicts. A mismatch if there is none. | `d[k]`, `d[j][k]` |
+| `dict.map DICT BLOCK [ARG ...]` | DICT with each value replaced by BLOCK's result. BLOCK takes KEY, VALUE, then ARGs. | `{k: f(k, v) for ...}` |
 | `dict.has DICT KEY` | DICT if it has KEY. A mismatch if not. | `k in d` |
 | `dict.set DICT KEY VALUE [KEY VALUE ...]` | DICT with each KEY set to VALUE. | `d \| {k: v}` |
 | `dict.unset DICT [KEY ...]` | DICT without the KEYs. A missing KEY is ignored. | `{k: v for ... if k not in ks}` |

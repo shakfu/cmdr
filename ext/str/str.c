@@ -105,14 +105,14 @@ COMMAND(reverse_command)
     return 0;
 }
 
-#define TEXT(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f, .text = 1}
+#define TEXT(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f, .text = 1}
 static const cmdr_command commands[] = {
-    TEXT("index", "index TEXT SUBSTRING", "Return the byte offset of SUBSTRING", index_command),
-    TEXT("repeat", "repeat TEXT N", "Repeat TEXT N times", repeat_command),
-    TEXT("pad-left", "pad-left TEXT WIDTH [FILL]", "Pad on the left to WIDTH bytes", pad_left_command),
-    TEXT("pad-right", "pad-right TEXT WIDTH [FILL]", "Pad on the right to WIDTH bytes", pad_right_command),
-    TEXT("chars", "chars TEXT", "List the bytes of TEXT", chars_command),
-    {.name = "reverse", .usage = "reverse LIST_OR_TEXT",
+    TEXT("index", "index TEXT SUBSTRING", 2, 2, "Return the byte offset of SUBSTRING", index_command),
+    TEXT("repeat", "repeat TEXT N", 2, 2, "Repeat TEXT N times", repeat_command),
+    TEXT("pad-left", "pad-left TEXT WIDTH [FILL]", 2, 3, "Pad on the left to WIDTH bytes", pad_left_command),
+    TEXT("pad-right", "pad-right TEXT WIDTH [FILL]", 2, 3, "Pad on the right to WIDTH bytes", pad_right_command),
+    TEXT("chars", "chars TEXT", 1, 1, "List the bytes of TEXT", chars_command),
+    {.name = "reverse", .usage = "reverse LIST_OR_TEXT", .args = CMDR_ARGS(1, 1),
      .docstring = "Reverse the items of a list or the bytes of text", .run = reverse_command},
 };
 const cmdr cmdr_ext_str = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

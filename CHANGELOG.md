@@ -28,7 +28,45 @@
 
 - Embedding: `CMDR_DICT`, `cmdr_dict_put`, `cmdr_dict_get`, and `cmdr_renderable`. A host that prints values calls `cmdr_renderable` first; `cmdr_print` cannot report why a dict does not print.
 
+- `cmdr --check FILE ...` and `cmdr_session_check` check a whole script's syntax, names, and argument counts without running it. They follow `import`, `from`, and `load` into the named scripts. A `load` or `import` whose name is computed is an error over a skipped check, so a pass means every pipeline was checked.
+
+- `fail MESSAGE`, an error that `or` and `keep` let through, where `check` gives a mismatch.
+
+- `exit [STATUS]` in the executable, which `try` does not catch. It is not in `libcmdr`, since a script should not end its host.
+
+- `run-live PROGRAM [ARG ...]` runs a program on cmdr's own stdin, stdout, and stderr, for editors, `ssh`, and builds whose progress should show. It returns no value.
+
+- Embedding: `cmdr_command` has `.args`, the argument counts a command takes. A command without it is checked only when it runs, so existing tables compile unchanged. A field over reading the counts from `.usage`, which is documentation. Extensions that check regexes can call `cmdr_check_regex`.
+
+- `let VALUE NAME` names a value for the rest of its pipeline or block, so a block needs no nested `with`. It returns VALUE rather than nothing, so `|` still passes each result on. An unused NAME is an error.
+
+  ```text
+  def average { (xs) count $xs | let n | $xs | sum | div $n }
+  ```
+
+- `for LIST BLOCK` calls a block for its effects and returns nothing, where `each` fails if a call returns no value.
+
+- `run-line PROGRAM` returns a program's one line of output without its newline, and fails on any other number of lines. A new command over changing `run`, whose output `write` must reproduce exactly.
+
+- `run-with`, `run-all`, and `spawn` take `env`, a dict of variables. `run-with` and `run-all` take `stdin-file PATH`, and `capture 0`, which with `out` lets a program write binary data.
+
+- `cmdr --trace` prints each command and its result to stderr. `cmdr_set_trace` gives a host the same calls.
+
+- Module `argparse` parses `script-args` into a dict. Module `int` has exact 64-bit arithmetic and hex; overflow is an error.
+
+- `fs.write-atomic`, `time.parse`, `time.parse-utc`, `num.pow`, `num.sqrt`, `num.round NUMBER DIGITS`, `dict.map`, `dict.get` with several KEYs, and `json.load`, which converts JSON at every level.
+
 ### Changed
+
+- Copies of a list or dict share its items, and appending to the newest copy happens in place. `fold` with `push` and `count $xs` inside a loop copied the list each time: 8,000 items took 0.9 s and 1.7 s, and now take under 30 ms. Sharing over borrowing arguments in each command, which would not have fixed `push`.
+
+- `nth` with a negative N counts from the end; it was an error.
+
+- A wrong argument count fails before any stage runs, for C commands, definitions, bindings, and `map`'s literal COMMAND. `text x | write f | take` wrote `f`, then failed. A wrong count inside a `try` block is now an error, not a fallback, as an unknown name is.
+
+- Breaking: `matches` and `re` reject regexes that macOS and glibc read differently: `\d` and other escaped letters outside the shared set, `(?`, and a repeated repetition such as `a+?`. macOS accepted them as extensions, so a script written there could match other text on Linux. Rejecting over translating, since only some have a portable form.
+
+- `help` lists a host's own commands once. After `cmdr_session_prelude` it listed them twice.
 
 - Breaking, for C hosts and extensions: `cmdr_value`'s fields are private. Code reads a value with `cmdr_kind_of`, `cmdr_text_of`, `cmdr_count`, `cmdr_item`, `cmdr_dict_key`, and `cmdr_dict_value`, and makes one with `cmdr_text`, `cmdr_text_owned`, `cmdr_list`, `cmdr_dict`, `cmdr_push`, `cmdr_take`, and `cmdr_dict_put`. The size stays 6 pointers, so values still live in arrays and on the stack, and `{0}` is still none. Fixed-size storage over pointer handles, because handles change every callback's signature and allocate per result; the cost is that the layout cannot grow past 6 pointers.
 

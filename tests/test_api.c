@@ -196,6 +196,38 @@ static void script_args(void)
     cmdr_session_close(session);
 }
 
+/* A host's argument range is checked before the line runs, and help lists the
+ * host's table once. */
+static void argument_ranges(void)
+{
+    static const cmdr_command commands[] = {
+        {.name = "one", .usage = "one TEXT", .run = bang, .args = CMDR_ARGS(1, 1), .text = 1},
+        {.name = "own", .usage = "own TEXT", .run = bang, .text = 1},
+    };
+    static const cmdr table = {commands, 2, &cmdr_primitives};
+    cmdr_session *session = cmdr_session_open(&table, 1, NULL);
+    char *error;
+    CHECK(!cmdr_session_prelude(session, &error) && !error);
+    expect_error(session, "fail ran | one a", 1, "usage: one TEXT");
+    expect_error(session, "fail ran | own a", 1, "ran"); /* Unchecked without a range. */
+    expect(session, "help | lines | keep { starts-with 'one ' } | count", "1\n");
+    cmdr_session_close(session);
+}
+
+/* A check binds names but runs nothing. */
+static void check_script(void)
+{
+    cmdr_session *session = cmdr_session_open(&cmdr_primitives, 1, stdout);
+    char *error;
+    char source[] = "fail ran | as x\nlist $x | count\ndef f { (a) $a }\nf\n";
+    FILE *in = fmemopen(source, sizeof(source) - 1, "r");
+    CHECK(in && cmdr_session_check(session, in, "s", &error) == 1);
+    CHECK(error && !strcmp(error, "s:4: command 'f' expects 1 argument, got 0"));
+    free(error);
+    if (in) fclose(in);
+    cmdr_session_close(session);
+}
+
 static void sandbox(void)
 {
     cmdr_session *session = cmdr_session_open(&cmdr_pure, 0, NULL);
@@ -203,7 +235,7 @@ static void sandbox(void)
     CHECK(!cmdr_session_prelude(session, &error) && !error);
     expect(session, "path-basename a/b.c | path-stem", "b\n");
     const char *denied[] = {"read x", "run true", "files", "load x", "sh true", "cat x",
-                            "run-with $(list) true", "run-all $(list) 1", "spawn $(list) true"};
+                            "run-with $(list) true", "run-live true", "run-line true", "run-all $(list) 1", "spawn $(list) true"};
     for (size_t i = 0; i < sizeof(denied) / sizeof(denied[0]); ++i)
         expect_error(session, denied[i], 1, "unknown command");
     expect(session, "help | filter load | count", "0\n");
@@ -542,6 +574,8 @@ int main(void)
     block_defaults();
     scripts();
     script_args();
+    argument_ranges();
+    check_script();
     sandbox();
     out_of_memory();
     lists();

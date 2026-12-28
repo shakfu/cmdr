@@ -117,9 +117,9 @@ COMMAND(kill_command)
     return same(&argv[0], result);
 }
 
-#define TEXT(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f, .text = 1}
+#define TEXT(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f, .text = 1}
 static const cmdr_command commands[] = {
-    TEXT("alive", "alive PID", "Return PID if its process is running", alive_command),
-    TEXT("kill", "kill PID [SIGNAL]", "Send SIGNAL, default TERM, to a process or, for -PID, a group", kill_command),
+    TEXT("alive", "alive PID", 1, 1, "Return PID if its process is running", alive_command),
+    TEXT("kill", "kill PID [SIGNAL]", 1, 2, "Send SIGNAL, default TERM, to a process or, for -PID, a group", kill_command),
 };
 const cmdr cmdr_ext_proc = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

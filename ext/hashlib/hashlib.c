@@ -123,9 +123,9 @@ COMMAND(sha256_file_command)
 }
 
 static const cmdr_command commands[] = {
-    {.name = "sha256", .usage = "sha256 TEXT", .docstring = "Return TEXT's SHA-256 digest in hex",
+    {.name = "sha256", .usage = "sha256 TEXT", .args = CMDR_ARGS(1, 1), .docstring = "Return TEXT's SHA-256 digest in hex",
      .run = sha256_command, .text = 1},
-    {.name = "sha256-file", .usage = "sha256-file PATH", .docstring = "Return a file's SHA-256 digest in hex",
+    {.name = "sha256-file", .usage = "sha256-file PATH", .args = CMDR_ARGS(1, 1), .docstring = "Return a file's SHA-256 digest in hex",
      .run = sha256_file_command, .text = 1},
 };
 const cmdr cmdr_ext_hashlib = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

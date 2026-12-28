@@ -28,7 +28,7 @@ static int glob_command(const cmdr *repl, void *user, size_t argc, const cmdr_va
 }
 
 static const cmdr_command commands[] = {
-    {.name = "glob", .usage = "glob PATTERN", .docstring = "List the paths that match PATTERN, sorted",
+    {.name = "glob", .usage = "glob PATTERN", .args = CMDR_ARGS(1, 1), .docstring = "List the paths that match PATTERN, sorted",
      .run = glob_command, .text = 1},
 };
 const cmdr cmdr_ext_glob = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

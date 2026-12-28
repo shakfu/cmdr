@@ -112,11 +112,11 @@ COMMAND(decode_command)
 }
 
 static const cmdr_command commands[] = {
-    {.name = "encode", .usage = "encode TEXT", .docstring = "Encode TEXT as base64",
+    {.name = "encode", .usage = "encode TEXT", .args = CMDR_ARGS(1, 1), .docstring = "Encode TEXT as base64",
      .run = encode_command, .text = 1},
-    {.name = "encode-file", .usage = "encode-file PATH", .docstring = "Encode a file's bytes as base64",
+    {.name = "encode-file", .usage = "encode-file PATH", .args = CMDR_ARGS(1, 1), .docstring = "Encode a file's bytes as base64",
      .run = encode_file_command, .text = 1},
-    {.name = "decode", .usage = "decode TEXT", .docstring = "Decode base64 TEXT",
+    {.name = "decode", .usage = "decode TEXT", .args = CMDR_ARGS(1, 1), .docstring = "Decode base64 TEXT",
      .run = decode_command, .text = 1},
 };
 const cmdr cmdr_ext_base64 = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

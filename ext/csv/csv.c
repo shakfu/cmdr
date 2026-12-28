@@ -189,11 +189,11 @@ COMMAND(format_command)
 }
 
 static const cmdr_command commands[] = {
-    {.name = "rows", .usage = "rows TEXT [DELIMITER]", .docstring = "Parse CSV TEXT into a list of rows, each a list of fields",
+    {.name = "rows", .usage = "rows TEXT [DELIMITER]", .args = CMDR_ARGS(1, 2), .docstring = "Parse CSV TEXT into a list of rows, each a list of fields",
      .run = rows_command, .text = 1},
-    {.name = "dicts", .usage = "dicts TEXT [DELIMITER]", .docstring = "Parse CSV TEXT into a dict per row, keyed by the header",
+    {.name = "dicts", .usage = "dicts TEXT [DELIMITER]", .args = CMDR_ARGS(1, 2), .docstring = "Parse CSV TEXT into a dict per row, keyed by the header",
      .run = dicts_command, .text = 1},
-    {.name = "format", .usage = "format ROWS [DELIMITER]", .docstring = "Write a list of rows as CSV text",
+    {.name = "format", .usage = "format ROWS [DELIMITER]", .args = CMDR_ARGS(1, 2), .docstring = "Write a list of rows as CSV text",
      .run = format_command},
 };
 const cmdr cmdr_ext_csv = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

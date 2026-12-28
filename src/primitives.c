@@ -312,6 +312,11 @@ typedef struct {
     double timeout;   /* Seconds; 0 waits without limit. */
     int group;        /* Own process group, signalled whole on a timeout. */
     int capture;
+    int no_stdout;    /* capture returns empty STDOUT; out holds it. */
+    int line;         /* Stdout must be one line, returned without its newline. */
+    const char *input_path; /* A file for stdin, in place of input. */
+    const cmdr_value *env;  /* A dict of variables to add; NULL for none. */
+    int live;         /* On cmdr's own stdin, stdout, and stderr. */
     int detach;       /* Own session, stdin from /dev/null, no output unless out or err. */
 } process;
 
@@ -530,6 +535,36 @@ static void close_streams(spawned *s)
     s->in = s->out = s->err = NULL;
 }
 
+/* environ with env's entries over it. The strings are owned; free_env frees. */
+static void free_env(char **env)
+{
+    for (char **e = env; e && *e; ++e) free(*e);
+    free(env);
+}
+
+static char **merged_env(const cmdr_value *env)
+{
+    size_t n = 0, k = 0, added = cmdr_count(env);
+    while (environ[n]) ++n;
+    char **out = cmdr_realloc(NULL, n + added + 1, sizeof(*out));
+    for (size_t i = 0; i < n; ++i) {
+        size_t name = strcspn(environ[i], "="), j = 0;
+        while (j < added && (strlen(cmdr_dict_key(env, j)) != name
+                             || strncmp(cmdr_dict_key(env, j), environ[i], name))) ++j;
+        if (j == added) out[k++] = cmdr_strndup(environ[i], strlen(environ[i]));
+    }
+    for (size_t j = 0; j < added; ++j) {
+        buffer b = {0};
+        const char *name = cmdr_dict_key(env, j), *value = cmdr_text_of(cmdr_dict_value(env, j));
+        put(&b, name, strlen(name));
+        put(&b, "=", 1);
+        put(&b, value, strlen(value));
+        out[k++] = b.data;
+    }
+    out[k] = NULL;
+    return out;
+}
+
 /* Start args as p says. Files rather than pipes: a child that writes before
  * reading cannot block. */
 static int spawn_process(const process *p, char **args, spawned *s, char **error)
@@ -543,7 +578,13 @@ static int spawn_process(const process *p, char **args, spawned *s, char **error
     if (p->dir && !S_ISDIR(st.st_mode))
         return cmdr_error(error, "%s: dir %s: %s", p->name, p->dir, strerror(ENOTDIR));
     const char *failed_path = NULL;
-    s->in = p->detach ? named_stream("/dev/null", O_RDONLY) : process_stream();
+    if (p->live) { /* Its output follows what cmdr has printed. */
+        fflush(stdout);
+        goto spawn;
+    }
+    s->in = p->detach ? named_stream("/dev/null", O_RDONLY)
+        : p->input_path ? named_stream(failed_path = p->input_path, O_RDONLY) : process_stream();
+    if (s->in) failed_path = NULL;
     if (s->in && p->out) s->out = named_stream(failed_path = p->out, OUTPUT_FLAGS);
     else if (s->in) s->out = p->detach ? named_stream("/dev/null", O_WRONLY) : process_stream();
     int want_err = p->capture || p->detach || p->err;
@@ -558,15 +599,17 @@ static int spawn_process(const process *p, char **args, spawned *s, char **error
         else cmdr_error(error, "%s: temporary file: %s", p->name, strerror(errno));
         goto failed;
     }
-    if (!p->detach && (fwrite(p->input, 1, n, s->in) != n || fflush(s->in) || fseek(s->in, 0, SEEK_SET))) {
+    if (!p->detach && !p->input_path && (fwrite(p->input, 1, n, s->in) != n || fflush(s->in) || fseek(s->in, 0, SEEK_SET))) {
         cmdr_error(error, "%s: preparing stdin: %s", p->name, strerror(errno));
         goto failed;
     }
     posix_spawn_file_actions_t actions;
-    int rc = posix_spawn_file_actions_init(&actions);
+    int rc;
+spawn:
+    rc = posix_spawn_file_actions_init(&actions);
     if (rc) { cmdr_error(error, "%s: %s", p->name, strerror(rc)); goto failed; }
-    rc = posix_spawn_file_actions_adddup2(&actions, fileno(s->in), STDIN_FILENO);
-    if (!rc) rc = posix_spawn_file_actions_adddup2(&actions, fileno(s->out), STDOUT_FILENO);
+    if (s->in) rc = posix_spawn_file_actions_adddup2(&actions, fileno(s->in), STDIN_FILENO);
+    if (!rc && s->out) rc = posix_spawn_file_actions_adddup2(&actions, fileno(s->out), STDOUT_FILENO);
     if (!rc && s->err) rc = posix_spawn_file_actions_adddup2(&actions, fileno(s->err), STDERR_FILENO);
     if (!rc && p->dir && (rc = add_dir(&actions, p->dir)) == ENOSYS) {
         posix_spawn_file_actions_destroy(&actions);
@@ -584,7 +627,9 @@ static int spawn_process(const process *p, char **args, spawned *s, char **error
     if (!rc && p->detach) rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
     if (!rc && p->detach) rc = posix_spawnattr_setpgroup(&attr, 0);
 #endif
-    if (!rc) rc = posix_spawnp(&s->child, program, &actions, &attr, args, environ);
+    char **env = p->env ? merged_env(p->env) : NULL;
+    if (!rc) rc = posix_spawnp(&s->child, program, &actions, &attr, args, env ? env : environ);
+    free_env(env);
     if (!attr_rc) posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&actions);
     if (rc) { cmdr_error(error, "%s %s: %s", p->name, program, strerror(rc)); goto failed; }
@@ -600,7 +645,7 @@ static int collect(const process *p, const char *program, spawned *s, int wait_s
                    int timed_out, cmdr_value *result, char **error)
 {
     int status = 1;
-    if (fseek(s->out, 0, SEEK_SET) || (s->err && fseek(s->err, 0, SEEK_SET))) {
+    if ((s->out && fseek(s->out, 0, SEEK_SET)) || (s->err && fseek(s->err, 0, SEEK_SET))) {
         cmdr_error(error, "%s: reading output: %s", p->name, strerror(errno));
         goto done;
     }
@@ -610,7 +655,8 @@ static int collect(const process *p, const char *program, spawned *s, int wait_s
         else if (WIFSIGNALED(wait_status)) snprintf(code, sizeof(code), "%d", 128 + WTERMSIG(wait_status));
         else snprintf(code, sizeof(code), "%d", WEXITSTATUS(wait_status));
         cmdr_value stdout_text, stderr_text = {0};
-        if (slurp(s->out, program, &stdout_text, error)) goto done;
+        if (p->no_stdout) stdout_text = cmdr_text("", 0);
+        else if (slurp(s->out, program, &stdout_text, error)) goto done;
         if (slurp(s->err, program, &stderr_text, error)) { cmdr_free(&stdout_text); goto done; }
         *result = (cmdr_value){.kind = CMDR_LIST};
         cmdr_push(result, cmdr_text(code, strlen(code)));
@@ -618,11 +664,21 @@ static int collect(const process *p, const char *program, spawned *s, int wait_s
         cmdr_push(result, stderr_text);
         status = 0;
     } else if (WIFSIGNALED(wait_status))
-        cmdr_error(error, "run %s: terminated by signal %d", program, WTERMSIG(wait_status));
+        cmdr_error(error, "%s %s: terminated by signal %d", p->live ? p->name : "run", program, WTERMSIG(wait_status));
     else if (WEXITSTATUS(wait_status))
-        cmdr_error(error, "run %s: exited with status %d", program, WEXITSTATUS(wait_status));
+        cmdr_error(error, "%s %s: exited with status %d", p->live ? p->name : "run", program, WEXITSTATUS(wait_status));
     else
-        status = slurp(s->out, program, result, error);
+        status = s->out ? slurp(s->out, program, result, error) : 0;
+    if (!status && p->line) {
+        size_t n = strlen(result->text), lines = 0;
+        for (const char *c = result->text; *c; ++c) lines += *c == '\n' || !c[1];
+        if (lines != 1) {
+            cmdr_free(result);
+            status = cmdr_error(error, "run-line %s: expected one line of output, got %zu", program, lines);
+        } else if (result->text[n - 1] == '\n') {
+            result->text[n - 1] = '\0';
+        }
+    }
 done:
     close_streams(s);
     return status;
@@ -663,6 +719,18 @@ COMMAND(run_command)
     return run_text(&(process){.name = "run", .input = ""}, argc, argv, result, error);
 }
 
+COMMAND(run_line_command)
+{
+    if (!argc) return cmdr_error(error, "usage: run-line PROGRAM [ARG ...]");
+    return run_text(&(process){.name = "run-line", .input = "", .line = 1}, argc, argv, result, error);
+}
+
+COMMAND(run_live_command)
+{
+    if (!argc) return cmdr_error(error, "usage: run-live PROGRAM [ARG ...]");
+    return run_text(&(process){.name = "run-live", .input = "", .live = 1}, argc, argv, result, error);
+}
+
 COMMAND(run_in_command)
 {
     if (argc < 2) return cmdr_error(error, "usage: run-in TEXT PROGRAM [ARG ...]");
@@ -685,7 +753,7 @@ static int add_args(const char *name, const cmdr_value *value, char ***args, siz
 }
 
 /* The options each command takes, as bits of parse_options's names. */
-enum { RUN_OPTIONS = 0x3f, SPAWN_OPTIONS = 0x31 };
+enum { RUN_OPTIONS = 0x1ff, SPAWN_OPTIONS = 0x71 };
 
 /* Set p from OPTIONS, a list of NAME VALUE pairs, of those in allowed; errors
  * name p->name. */
@@ -693,15 +761,30 @@ static int parse_options(const cmdr_value *options, process *p, int allowed, cha
 {
     const char *who = p->name;
     if (options->count % 2) return cmdr_error(error, "%s: OPTIONS must be NAME VALUE pairs", who);
-    int seen[6] = {0};
-    static const char *names[] = {"dir", "stdin", "timeout", "group", "out", "err"};
+    enum { NAMES = 9 };
+    int seen[NAMES] = {0};
+    static const char *names[NAMES] = {"dir", "stdin", "timeout", "group", "out", "err", "env",
+                                       "stdin-file", "capture"};
     for (size_t i = 0; i < options->count; i += 2) {
         const cmdr_value *name = &options->items[i], *value = &options->items[i + 1];
-        if (require_text(who, name, error) || require_text(who, value, error)) return 1;
+        if (require_text(who, name, error)) return 1;
         size_t k = 0;
-        while (k < 6 && strcmp(name->text, names[k])) ++k;
-        if (k == 6 || !(allowed & 1 << k)) return cmdr_error(error, "%s: unknown option %s", who, name->text);
+        while (k < NAMES && strcmp(name->text, names[k])) ++k;
+        if (k == NAMES || !(allowed & 1 << k)) return cmdr_error(error, "%s: unknown option %s", who, name->text);
         if (seen[k]++) return cmdr_error(error, "%s: option %s given twice", who, name->text);
+        if (k == 6) {
+            if (value->kind != CMDR_DICT) return cmdr_error(error, "%s: env must be a dict", who);
+            for (size_t j = 0; j < cmdr_count(value); ++j) {
+                const char *key = cmdr_dict_key(value, j);
+                if (!*key || strchr(key, '='))
+                    return cmdr_error(error, "%s: env: invalid name '%s'", who, key);
+                if (cmdr_dict_value(value, j)->kind != CMDR_TEXT)
+                    return cmdr_error(error, "%s: env: %s is not text", who, key);
+            }
+            p->env = value;
+            continue;
+        }
+        if (require_text(who, value, error)) return 1;
         if (k == 0) p->dir = value->text;
         if (k == 1) p->input = value->text;
         if (k == 2 && cmdr_number(value->text, &p->timeout, error)) return 1;
@@ -709,10 +792,16 @@ static int parse_options(const cmdr_value *options, process *p, int allowed, cha
         if (k == 3 && strcmp(value->text, "0") && strcmp(value->text, "1"))
             return cmdr_error(error, "%s: group must be 0 or 1", who);
         if (k == 3) p->group = value->text[0] == '1';
-        if (k >= 4 && !value->text[0]) return cmdr_error(error, "%s: %s must be a path", who, name->text);
+        if ((k == 4 || k == 5 || k == 7) && !value->text[0]) return cmdr_error(error, "%s: %s must be a path", who, name->text);
         if (k == 4) p->out = value->text;
         if (k == 5) p->err = value->text;
+        if (k == 7) p->input_path = value->text;
+        if (k == 8 && strcmp(value->text, "0") && strcmp(value->text, "1"))
+            return cmdr_error(error, "%s: capture must be 0 or 1", who);
+        if (k == 8) p->no_stdout = value->text[0] == '0';
     }
+    if (seen[1] && p->input_path) return cmdr_error(error, "%s: stdin and stdin-file exclude each other", who);
+    if (p->no_stdout && !p->out) return cmdr_error(error, "%s: capture 0 needs out", who);
     return 0;
 }
 
@@ -976,10 +1065,51 @@ COMMAND(contains_command)
     return 0;
 }
 
+int cmdr_check_regex(const char *regex, char **error)
+{
+    int repeated = 0, interval = 0; /* After a repetition; inside {M,N}. */
+    for (const char *p = regex; *p; ++p) {
+        int after = repeated;
+        repeated = 0;
+        if (*p == '\\') {
+            char c = *++p;
+            if (!c) return 0; /* regcomp reports it. */
+            if (c == 'd') return cmdr_error(error, "\\d is not portable; use [0-9]");
+            if (c == '`' || c == '\'' || (isalnum((unsigned char)c) && !strchr("wWsSbB123456789", c)))
+                return cmdr_error(error, "\\%c is not portable", c);
+        } else if (*p == '[') { /* Skip to its ']', which may come first. */
+            p += p[1] == '^' ? 2 : 1;
+            if (*p == ']') ++p;
+            for (; *p && *p != ']'; ++p)
+                if (*p == '[' && p[1] && strchr(".:=", p[1])) { /* [:alpha:] */
+                    char close[] = {p[1], ']', '\0'};
+                    const char *end = strstr(p + 2, close);
+                    if (end) p = end + 1;
+                }
+            if (!*p) return 0;
+        } else if (*p == '(' && p[1] == '?') {
+            return cmdr_error(error, "(? is not portable");
+        } else if (*p == '{' && isdigit((unsigned char)p[1])) {
+            interval = 1;
+        } else if (strchr("*+?", *p) || (*p == '}' && interval)) {
+            if (after) return cmdr_error(error, "%c after a repetition is not portable", *p);
+            repeated = 1;
+            interval = 0;
+        }
+    }
+    return 0;
+}
+
 /* POSIX extended regular expressions, matched bytewise in the C locale. */
 COMMAND(matches_command)
 {
     if (argc != 2) return cmdr_error(error, "usage: matches TEXT REGEX");
+    char *problem;
+    if (cmdr_check_regex(argv[1].text, &problem)) {
+        cmdr_error(error, "matches: invalid regex '%s': %s", argv[1].text, problem);
+        free(problem);
+        return 1;
+    }
     regex_t re;
 #ifdef REG_ENHANCED /* macOS: the word anchors \< \> \b \B, as glibc has. */
     int rc = regcomp(&re, argv[1].text, REG_EXTENDED | REG_ENHANCED | REG_NOSUB);
@@ -998,6 +1128,8 @@ COMMAND(matches_command)
     *result = cmdr_text(argv[0].text, strlen(argv[0].text));
     return 0;
 }
+
+COMMAND(fail_command) { return cmdr_error(error, "%s", argc == 1 ? argv[0].text : "usage: fail MESSAGE"); }
 
 COMMAND(nonempty_command)
 {
@@ -1116,11 +1248,25 @@ COMMAND(push_command)
 
 /* Item N, counting from 1. A list is indexed in place, not copied, so a loop
  * over positions stays linear. N of 0 or past the end mismatches, as a predicate
- * would; N that is not a natural number is an error. */
+ * would; N that is not an integer is an error. A negative N counts from the end. */
 COMMAND(nth_command)
 {
     if (argc != 2) return cmdr_error(error, "usage: nth LIST_OR_LINES N");
     size_t n;
+    if (argv[1].kind == CMDR_TEXT && argv[1].text[0] == '-') {
+        cmdr_value digits = {.kind = CMDR_TEXT, .text = argv[1].text + 1}, list;
+        if (cmdr_natural(&digits, &n, error)) {
+            free(*error);
+            return cmdr_error(error, "invalid integer: %s", argv[1].text);
+        }
+        if (as_list("nth", &argv[0], &list, error)) return 1;
+        int status = CMDR_MISMATCH;
+        if (n && n <= list.count) status = cmdr_clone(&list.items[list.count - n], result, error);
+        else cmdr_error(error, "nth: %s is out of range for %zu item%s", argv[1].text, list.count,
+                        list.count == 1 ? "" : "s");
+        cmdr_free(&list);
+        return status;
+    }
     if (cmdr_natural(&argv[1], &n, error)) return 1;
     const cmdr_value *xs = &argv[0];
     if (xs->kind != CMDR_LIST && require_text("nth", xs, error)) return 1;
@@ -1206,6 +1352,7 @@ static int collection(enum operation op, size_t argc, const cmdr_value *argv,
             cmdr_free(&list);
             return 1;
         }
+    if (op == SORT || op == SORT_N) cmdr_unshare(&list);
     if (op == SORT && list.count) qsort(list.items, list.count, sizeof(*list.items), by_text);
     if (op == SORT_N && list.count) qsort(list.items, list.count, sizeof(*list.items), by_number);
     *result = (cmdr_value){.kind = CMDR_LIST};
@@ -1283,15 +1430,17 @@ static int run_body(const cmdr_value *subject, size_t argc,
     return status;
 }
 
-static int per_item(int keep, size_t argc, const cmdr_value *argv,
+enum loop { EACH, KEEP, FOR };
+static int per_item(enum loop loop, size_t argc, const cmdr_value *argv,
                     cmdr_value *result, char **error)
 {
-    const char *name = keep ? "keep" : "each";
+    const char *name = loop == KEEP ? "keep" : loop == FOR ? "for" : "each";
+    int keep = loop == KEEP;
     if (argc < 2) return cmdr_error(error, "usage: %s LIST_OR_LINES BLOCK [ARG ...]", name);
     cmdr_value list;
     if (check_body(name, &argv[1], argc - 1, error) || as_list(name, &argv[0], &list, error))
         return 1;
-    *result = (cmdr_value){.kind = CMDR_LIST};
+    if (loop != FOR) *result = (cmdr_value){.kind = CMDR_LIST};
     int status = 0;
     for (size_t i = 0; i < list.count && !status; ++i) {
         cmdr_value item;
@@ -1302,8 +1451,11 @@ static int per_item(int keep, size_t argc, const cmdr_value *argv,
         } else if (failed) {
             status = cmdr_error(error, "%s item %zu: %s", name, i + 1, detail);
         } else if (keep) {
-            cmdr_push(result, list.items[i]);
-            list.items[i] = (cmdr_value){0};
+            cmdr_value copy;
+            cmdr_clone(&list.items[i], &copy, error); /* Cannot fail: list was cloned. */
+            cmdr_push(result, copy);
+        } else if (loop == FOR) {
+            /* Run for its effects. */
         } else if (item.kind == CMDR_NONE) {
             status = cmdr_error(error, "each item %zu: block returned no value", i + 1);
         } else {
@@ -1316,8 +1468,9 @@ static int per_item(int keep, size_t argc, const cmdr_value *argv,
     cmdr_free(&list);
     return !status && keep ? like_input(&argv[0], result) : status;
 }
-COMMAND(each_command) { return per_item(0, argc, argv, result, error); }
-COMMAND(keep_command) { return per_item(1, argc, argv, result, error); }
+COMMAND(each_command) { return per_item(EACH, argc, argv, result, error); }
+COMMAND(keep_command) { return per_item(KEEP, argc, argv, result, error); }
+COMMAND(for_command) { return per_item(FOR, argc, argv, result, error); }
 
 COMMAND(not_command)
 {
@@ -1337,6 +1490,13 @@ COMMAND(not_command)
     }
     free(detail);
     return status;
+}
+
+/* The line's compiler binds NAME to the result; see compile_body. */
+COMMAND(let_command)
+{
+    if (argc != 2) return cmdr_error(error, "usage: let VALUE NAME");
+    return cmdr_clone(&argv[0], result, error);
 }
 
 COMMAND(with_command)
@@ -1730,72 +1890,77 @@ static int save(const char *mode, const char *name, size_t argc, const cmdr_valu
 COMMAND(write_command) { return save("wb", "write", argc, argv, result, error); }
 COMMAND(append_command) { return save("ab", "append", argc, argv, result, error); }
 
-#define TEXT(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f, .text = 1}
-#define VALUE(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f}
+#define TEXT(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f, .text = 1}
+#define VALUE(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f}
 static const cmdr_command pure[] = {
-    TEXT("text", "text [ARG ...]", "Join arguments with spaces", text_command),
-    TEXT("upper", "upper TEXT", "Uppercase text", upper_command),
-    TEXT("lower", "lower TEXT", "Lowercase text", lower_command),
-    TEXT("trim", "trim TEXT", "Trim surrounding whitespace", trim_command),
-    TEXT("length", "length TEXT", "Count bytes", length_command),
-    TEXT("replace", "replace TEXT OLD NEW", "Replace all literal matches (OLD nonempty)", replace_command),
-    TEXT("take", "take TEXT N", "Take the first N bytes", take_command),
-    TEXT("drop", "drop TEXT N", "Drop the first N bytes", drop_command),
-    TEXT("split", "split TEXT SEPARATOR", "Split into a list", split_command),
-    TEXT("add", "add A B [NUMBER ...]", "Add numbers", add_command),
-    TEXT("sub", "sub A B", "Subtract B from A", sub_command),
-    TEXT("mul", "mul A B [NUMBER ...]", "Multiply numbers", mul_command),
-    TEXT("div", "div A B", "Divide A by B", div_command),
-    TEXT("lt", "lt NUMBER LIMIT", "Return NUMBER if less than LIMIT", lt_command),
-    TEXT("gt", "gt NUMBER LIMIT", "Return NUMBER if greater than LIMIT", gt_command),
-    TEXT("le", "le NUMBER LIMIT", "Return NUMBER if at most LIMIT", le_command),
-    TEXT("ge", "ge NUMBER LIMIT", "Return NUMBER if at least LIMIT", ge_command),
-    TEXT("equals", "equals TEXT EXPECTED", "Return TEXT if equal to EXPECTED", equals_command),
-    TEXT("contains", "contains TEXT SUBSTRING", "Return TEXT if it contains SUBSTRING", contains_command),
-    TEXT("matches", "matches TEXT REGEX", "Return TEXT if it matches the extended REGEX", matches_command),
-    VALUE("nonempty", "nonempty VALUE", "Return VALUE unless empty text, list, or dict", nonempty_command),
-    VALUE("list", "list [VALUE ...]", "Construct a list", list_command),
-    VALUE("push", "push LIST_OR_LINES [VALUE ...]", "Append values to a list", push_command),
-    VALUE("lines", "lines LIST_OR_LINES", "Split text into a list of lines", lines_command),
-    VALUE("nth", "nth LIST_OR_LINES N", "Return item N, counting from 1", nth_command),
-    VALUE("join", "join LIST_OR_LINES SEPARATOR", "Join text items", join_command),
-    VALUE("sort", "sort LIST_OR_LINES", "Sort text items by byte order", sort_command),
-    VALUE("sort-n", "sort-n LIST_OR_LINES", "Sort numbers in ascending order", sort_n_command),
-    VALUE("uniq", "uniq LIST_OR_LINES", "Remove adjacent duplicate text items", uniq_command),
-    VALUE("head", "head LIST_OR_LINES N", "Keep the first N items", head_command),
-    VALUE("tail", "tail LIST_OR_LINES N", "Keep the last N items", tail_command),
-    VALUE("filter", "filter LIST_OR_LINES TEXT", "Keep text items containing TEXT", filter_command),
-    VALUE("count", "count LIST_OR_LINES", "Count items", count_command),
-    VALUE("map", "map LIST_OR_LINES COMMAND [ARG ...]", "Apply a command to each item; COMMAND is looked up when map runs", map_command),
-    VALUE("each", "each LIST_OR_LINES BLOCK [ARG ...]", "Call a block per item", each_command),
-    VALUE("keep", "keep LIST_OR_LINES BLOCK [ARG ...]", "Keep items whose block succeeds", keep_command),
-    VALUE("not", "not VALUE BLOCK [ARG ...]", "Return VALUE if the block mismatches", not_command),
-    VALUE("with", "with VALUE BLOCK [ARG ...]", "Call a block with VALUE", with_command),
-    VALUE("fold", "fold LIST_OR_LINES INIT BLOCK [ARG ...]", "Combine items, left to right", fold_command),
-    VALUE("format", "format TEMPLATE [ARG ...]", "Fill {} and {N} in TEMPLATE with ARGs, as Python's str.format", format_command),
-    VALUE("concat", "concat [VALUE ...]", "Join text and list items without a separator", concat_command),
-    VALUE("retry", "retry N [every SECONDS] BLOCK [ARG ...]", "Call a block until it succeeds, at most N times", retry_command),
-    VALUE("repeat", "repeat N BLOCK [ARG ...]", "Call a block N times with ARGs; list the results", repeat_command),
-    VALUE("try", "try [INPUT] BLOCK FALLBACK", "Return FALLBACK, or a handler block's result for the error, if the block fails", try_command),
-    VALUE("or", "or [INPUT] BLOCK FALLBACK", "Return FALLBACK, or a handler block's result for the mismatch, if the block mismatches", or_command),
-    VALUE("if", "if [VALUE] COND THEN [elif COND THEN ...] [else ELSE]",
+    TEXT("text", "text [ARG ...]", 0, CMDR_ANY, "Join arguments with spaces", text_command),
+    TEXT("upper", "upper TEXT", 1, 1, "Uppercase text", upper_command),
+    TEXT("lower", "lower TEXT", 1, 1, "Lowercase text", lower_command),
+    TEXT("trim", "trim TEXT", 1, 1, "Trim surrounding whitespace", trim_command),
+    TEXT("length", "length TEXT", 1, 1, "Count bytes", length_command),
+    TEXT("replace", "replace TEXT OLD NEW", 3, 3, "Replace all literal matches (OLD nonempty)", replace_command),
+    TEXT("take", "take TEXT N", 2, 2, "Take the first N bytes", take_command),
+    TEXT("drop", "drop TEXT N", 2, 2, "Drop the first N bytes", drop_command),
+    TEXT("split", "split TEXT SEPARATOR", 2, 2, "Split into a list", split_command),
+    TEXT("add", "add A B [NUMBER ...]", 2, CMDR_ANY, "Add numbers", add_command),
+    TEXT("sub", "sub A B", 2, 2, "Subtract B from A", sub_command),
+    TEXT("mul", "mul A B [NUMBER ...]", 2, CMDR_ANY, "Multiply numbers", mul_command),
+    TEXT("div", "div A B", 2, 2, "Divide A by B", div_command),
+    TEXT("lt", "lt NUMBER LIMIT", 2, 2, "Return NUMBER if less than LIMIT", lt_command),
+    TEXT("gt", "gt NUMBER LIMIT", 2, 2, "Return NUMBER if greater than LIMIT", gt_command),
+    TEXT("le", "le NUMBER LIMIT", 2, 2, "Return NUMBER if at most LIMIT", le_command),
+    TEXT("ge", "ge NUMBER LIMIT", 2, 2, "Return NUMBER if at least LIMIT", ge_command),
+    TEXT("equals", "equals TEXT EXPECTED", 2, 2, "Return TEXT if equal to EXPECTED", equals_command),
+    TEXT("contains", "contains TEXT SUBSTRING", 2, 2, "Return TEXT if it contains SUBSTRING", contains_command),
+    TEXT("matches", "matches TEXT REGEX", 2, 2, "Return TEXT if it matches the extended REGEX", matches_command),
+    TEXT("fail", "fail MESSAGE", 1, 1, "Fail with MESSAGE, an error rather than a mismatch", fail_command),
+    VALUE("nonempty", "nonempty VALUE", 1, 1, "Return VALUE unless empty text, list, or dict", nonempty_command),
+    VALUE("list", "list [VALUE ...]", 0, CMDR_ANY, "Construct a list", list_command),
+    VALUE("push", "push LIST_OR_LINES [VALUE ...]", 1, CMDR_ANY, "Append values to a list", push_command),
+    VALUE("lines", "lines LIST_OR_LINES", 1, 1, "Split text into a list of lines", lines_command),
+    VALUE("nth", "nth LIST_OR_LINES N", 2, 2, "Return item N, counting from 1, or from the end if N is negative", nth_command),
+    VALUE("join", "join LIST_OR_LINES SEPARATOR", 2, 2, "Join text items", join_command),
+    VALUE("sort", "sort LIST_OR_LINES", 1, 1, "Sort text items by byte order", sort_command),
+    VALUE("sort-n", "sort-n LIST_OR_LINES", 1, 1, "Sort numbers in ascending order", sort_n_command),
+    VALUE("uniq", "uniq LIST_OR_LINES", 1, 1, "Remove adjacent duplicate text items", uniq_command),
+    VALUE("head", "head LIST_OR_LINES N", 2, 2, "Keep the first N items", head_command),
+    VALUE("tail", "tail LIST_OR_LINES N", 2, 2, "Keep the last N items", tail_command),
+    VALUE("filter", "filter LIST_OR_LINES TEXT", 2, 2, "Keep text items containing TEXT", filter_command),
+    VALUE("count", "count LIST_OR_LINES", 1, 1, "Count items", count_command),
+    VALUE("map", "map LIST_OR_LINES COMMAND [ARG ...]", 2, CMDR_ANY, "Apply a command to each item; COMMAND is looked up when map runs", map_command),
+    VALUE("each", "each LIST_OR_LINES BLOCK [ARG ...]", 2, CMDR_ANY, "Call a block per item", each_command),
+    VALUE("keep", "keep LIST_OR_LINES BLOCK [ARG ...]", 2, CMDR_ANY, "Keep items whose block succeeds", keep_command),
+    VALUE("not", "not VALUE BLOCK [ARG ...]", 2, CMDR_ANY, "Return VALUE if the block mismatches", not_command),
+    VALUE("let", "let VALUE NAME", 2, 2, "Return VALUE, and name it for the rest of the pipeline or block", let_command),
+    VALUE("for", "for LIST_OR_LINES BLOCK [ARG ...]", 2, CMDR_ANY, "Call a block per item for its effects, returning nothing", for_command),
+    VALUE("with", "with VALUE BLOCK [ARG ...]", 2, CMDR_ANY, "Call a block with VALUE", with_command),
+    VALUE("fold", "fold LIST_OR_LINES INIT BLOCK [ARG ...]", 3, CMDR_ANY, "Combine items, left to right", fold_command),
+    VALUE("format", "format TEMPLATE [ARG ...]", 1, CMDR_ANY, "Fill {} and {N} in TEMPLATE with ARGs, as Python's str.format", format_command),
+    VALUE("concat", "concat [VALUE ...]", 0, CMDR_ANY, "Join text and list items without a separator", concat_command),
+    VALUE("retry", "retry N [every SECONDS] BLOCK [ARG ...]", 2, CMDR_ANY, "Call a block until it succeeds, at most N times", retry_command),
+    VALUE("repeat", "repeat N BLOCK [ARG ...]", 2, CMDR_ANY, "Call a block N times with ARGs; list the results", repeat_command),
+    VALUE("try", "try [INPUT] BLOCK FALLBACK", 2, 3, "Return FALLBACK, or a handler block's result for the error, if the block fails", try_command),
+    VALUE("or", "or [INPUT] BLOCK FALLBACK", 2, 3, "Return FALLBACK, or a handler block's result for the mismatch, if the block mismatches", or_command),
+    VALUE("if", "if [VALUE] COND THEN [elif COND THEN ...] [else ELSE]", 2, CMDR_ANY,
           "Run THEN for the first COND that holds, else ELSE", if_command),
-    VALUE("check", "check [INPUT] BLOCK MESSAGE", "Mismatch with MESSAGE if the block mismatches", check_command),
-    TEXT("path-basename", "path-basename PATH", "Return the final path component", basename_command),
-    TEXT("path-dirname", "path-dirname PATH", "Return the parent path", dirname_command),
+    VALUE("check", "check [INPUT] BLOCK MESSAGE", 2, 3, "Mismatch with MESSAGE if the block mismatches", check_command),
+    TEXT("path-basename", "path-basename PATH", 1, 1, "Return the final path component", basename_command),
+    TEXT("path-dirname", "path-dirname PATH", 1, 1, "Return the parent path", dirname_command),
 };
 
 /* Commands that read or write files or run programs. */
 static const cmdr_command effects[] = {
-    TEXT("read", "read PATH", "Read a text file", read_command),
-    VALUE("write", "write VALUE PATH", "Replace a file, returning VALUE", write_command),
-    VALUE("append", "append VALUE PATH", "Append to a file, returning VALUE", append_command),
-    TEXT("files", "files [DIRECTORY]", "List regular files, sorted by path", files_command),
-    TEXT("run", "run PROGRAM [ARG ...]", "Run an executable, returning stdout", run_command),
-    TEXT("run-in", "run-in TEXT PROGRAM [ARG ...]", "Run with TEXT on stdin, returning stdout", run_in_command),
-    VALUE("run-with", "run-with OPTIONS PROGRAM [ARG ...]", "Run with dir, stdin, timeout, group, out, and err; return STATUS STDOUT STDERR", run_with_command),
-    VALUE("run-all", "run-all JOBS N", "Run jobs, each OPTIONS PROGRAM [ARG ...], N at once; return each one's STATUS STDOUT STDERR", run_all_command),
-    VALUE("spawn", "spawn OPTIONS PROGRAM [ARG ...]", "Start a program in its own session with dir, out, and err; return its pid without waiting", spawn_command),
+    TEXT("read", "read PATH", 1, 1, "Read a text file", read_command),
+    VALUE("write", "write VALUE PATH", 2, 2, "Replace a file, returning VALUE", write_command),
+    VALUE("append", "append VALUE PATH", 2, 2, "Append to a file, returning VALUE", append_command),
+    TEXT("files", "files [DIRECTORY]", 0, 1, "List regular files, sorted by path", files_command),
+    TEXT("run", "run PROGRAM [ARG ...]", 1, CMDR_ANY, "Run an executable, returning stdout", run_command),
+    TEXT("run-line", "run-line PROGRAM [ARG ...]", 1, CMDR_ANY, "Run an executable that prints one line; return it without its newline", run_line_command),
+    TEXT("run-live", "run-live PROGRAM [ARG ...]", 1, CMDR_ANY, "Run on cmdr's own stdin, stdout, and stderr, returning nothing", run_live_command),
+    TEXT("run-in", "run-in TEXT PROGRAM [ARG ...]", 2, CMDR_ANY, "Run with TEXT on stdin, returning stdout", run_in_command),
+    VALUE("run-with", "run-with OPTIONS PROGRAM [ARG ...]", 2, CMDR_ANY, "Run with dir, env, stdin, stdin-file, timeout, group, out, err, and capture; return STATUS STDOUT STDERR", run_with_command),
+    VALUE("run-all", "run-all JOBS N", 2, 2, "Run jobs, each OPTIONS PROGRAM [ARG ...], N at once; return each one's STATUS STDOUT STDERR", run_all_command),
+    VALUE("spawn", "spawn OPTIONS PROGRAM [ARG ...]", 2, CMDR_ANY, "Start a program in its own session with dir, env, out, and err; return its pid without waiting", spawn_command),
 };
 
 static const cmdr effect_table = {effects, sizeof(effects) / sizeof(effects[0]), NULL};

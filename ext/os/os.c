@@ -48,11 +48,11 @@ COMMAND(pid_command)
     return 0;
 }
 
-#define TEXT(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f, .text = 1}
+#define TEXT(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f, .text = 1}
 static const cmdr_command commands[] = {
-    TEXT("sysname", "sysname", "Return the operating system's name, such as Linux or Darwin", sysname_command),
-    TEXT("hostname", "hostname", "Return this machine's network name", hostname_command),
-    TEXT("cwd", "cwd", "Return the current working directory", cwd_command),
-    TEXT("pid", "pid", "Return this process's id", pid_command),
+    TEXT("sysname", "sysname", 0, 0, "Return the operating system's name, such as Linux or Darwin", sysname_command),
+    TEXT("hostname", "hostname", 0, 0, "Return this machine's network name", hostname_command),
+    TEXT("cwd", "cwd", 0, 0, "Return the current working directory", cwd_command),
+    TEXT("pid", "pid", 0, 0, "Return this process's id", pid_command),
 };
 const cmdr cmdr_ext_os = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

@@ -83,12 +83,12 @@ COMMAND(valid_command)
     return 0;
 }
 
-#define TEXT(n, u, d, f) {.name = n, .usage = u, .docstring = d, .run = f, .text = 1}
+#define TEXT(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f, .text = 1}
 static const cmdr_command commands[] = {
-    TEXT("length", "length TEXT", "Count code points", length_command),
-    TEXT("take", "take TEXT N", "Take the first N code points", take_command),
-    TEXT("drop", "drop TEXT N", "Drop the first N code points", drop_command),
-    TEXT("chars", "chars TEXT", "List the code points, each as text", chars_command),
-    TEXT("valid", "valid TEXT", "Return TEXT if it is valid UTF-8", valid_command),
+    TEXT("length", "length TEXT", 1, 1, "Count code points", length_command),
+    TEXT("take", "take TEXT N", 2, 2, "Take the first N code points", take_command),
+    TEXT("drop", "drop TEXT N", 2, 2, "Drop the first N code points", drop_command),
+    TEXT("chars", "chars TEXT", 1, 1, "List the code points, each as text", chars_command),
+    TEXT("valid", "valid TEXT", 1, 1, "Return TEXT if it is valid UTF-8", valid_command),
 };
 const cmdr cmdr_ext_utf8 = {commands, sizeof(commands) / sizeof(commands[0]), NULL};
