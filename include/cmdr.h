@@ -119,7 +119,9 @@ void cmdr_set_trace(cmdr_trace_fn fn, void *data);
 /* Set or clear the interrupt flag. While it is set, cmdr_call fails with
  * "interrupted", try does not catch it, and run stops its program with
  * SIGTERM, then SIGKILL a second later. It is process-wide, and safe to call
- * from a signal handler. The host clears it. run, run-in, and run-with need
+ * from a signal handler. The host clears it. cmdr_interrupted is also nonzero
+ * while this thread's line is over a cmdr_session_limit, so a command that
+ * loops or waits need only check it. run, run-in, and run-with need
  * SIGCHLD not ignored, and no host handler that reaps their children. */
 void cmdr_interrupt(int on);
 int cmdr_interrupted(void);
@@ -200,7 +202,8 @@ typedef enum {
     CMDR_FAILURE_ARGUMENTS,   /* A wrong number of arguments. */
     CMDR_FAILURE_ERROR,       /* A stage failed: status 1. */
     CMDR_FAILURE_MISMATCH,    /* CMDR_MISMATCH reached the line. */
-    CMDR_FAILURE_INTERRUPTED  /* cmdr_interrupt was set. */
+    CMDR_FAILURE_INTERRUPTED, /* cmdr_interrupt was set. */
+    CMDR_FAILURE_LIMIT        /* The line passed a cmdr_session_limit. */
 } cmdr_failure_kind;
 
 /* Where a line failed: the innermost stage written in it that did, not one in
@@ -290,6 +293,19 @@ const cmdr *cmdr_session_commands(const cmdr_session *session);
  * not change what its blocks call. */
 int cmdr_session_eval(cmdr_session *session, const char *line, cmdr_value *result,
                       char **error);
+/* Limit each line that cmdr_session_eval evaluates, and each pipeline of a
+ * script the session loads, to seconds of time and bytes of added heap; 0 is
+ * no limit. A line over a limit fails as an interrupted one does: try does not
+ * catch it, and its program is stopped. A line that another line evaluates
+ * also counts toward that line's limits.
+ *
+ * Limits are checked between commands and while waiting for a program. They do
+ * not stop one long command, such as a regex match or a blocking read, and a
+ * command may pass bytes before it returns. The heap is the whole process's,
+ * so other threads' allocations count. Return 0, or 1, setting nothing, if
+ * bytes is not 0 and the platform cannot measure its heap: only macOS and
+ * glibc can. */
+int cmdr_session_limit(cmdr_session *session, double seconds, size_t bytes);
 /* Evaluate a script's pipelines, printing values to the session's out. Stops
  * at the first failure, with *error starting "PATH:LINE: "; a NUL byte is a
  * failure. If PATH exists, script-file and script-dir return it and its
@@ -347,6 +363,53 @@ int cmdr_declare(const cmdr *repl, const void *session, const char *line, char *
 __attribute__((visibility("hidden")))
 #endif
 void cmdr_place_failure(const char *path, unsigned long first, int in_line);
+/* The limits on this thread's line. */
+typedef struct {
+    double deadline;  /* On the monotonic clock; 0 for none. */
+    size_t ceiling;   /* Of heap bytes in use; 0 for none. */
+    size_t step, spent; /* Bytes to allocate between measurements, and since the last. */
+    int over;         /* CMDR_OVER_TIME or CMDR_OVER_MEMORY, once passed. */
+} cmdr_limits;
+enum { CMDR_OVER_TIME = 1, CMDR_OVER_MEMORY };
+/* Heap bytes in use, or 0 if unknown. */
+#ifdef __GNUC__
+__attribute__((visibility("hidden")))
+#endif
+size_t cmdr_heap(void);
+#ifdef __GNUC__
+__attribute__((visibility("hidden")))
+#endif
+double cmdr_now(void);
+/* Tighten the line's limits, saving them in *outer; end_limits restores them,
+ * and names the limit in *error if one set here was passed. */
+#ifdef __GNUC__
+__attribute__((visibility("hidden")))
+#endif
+void cmdr_begin_limits(double seconds, size_t bytes, cmdr_limits *outer);
+#ifdef __GNUC__
+__attribute__((visibility("hidden")))
+#endif
+void cmdr_end_limits(double seconds, size_t bytes, const cmdr_limits *outer, int status,
+                     char **error);
+/* Set once any session has a limit; until then no line looks for one. */
+#ifdef __GNUC__
+__attribute__((visibility("hidden")))
+#endif
+extern _Atomic int cmdr_limiting;
+/* The limit passed, or 0. */
+#ifdef __GNUC__
+__attribute__((visibility("hidden")))
+#endif
+int cmdr_over_limit(void);
+#ifdef __GNUC__
+__attribute__((visibility("hidden")))
+#endif
+int cmdr_over_memory(void);
+/* The line's deadline, or INFINITY. */
+#ifdef __GNUC__
+__attribute__((visibility("hidden")))
+#endif
+double cmdr_deadline(void);
 #endif
 
 #endif

@@ -64,7 +64,7 @@ static void put_json(const char *key, const char *text, FILE *out)
 static void report(const char *path, const char *error, const cmdr_failure *f)
 {
     static const char *const kinds[] = {"error", "syntax", "name", "arguments", "error", "mismatch",
-                                        "interrupted"};
+                                        "interrupted", "limit"};
     if (!error) error = "command failed";
     if (!errors_json) { fprintf(stderr, "cmdr: %s\n", error); return; }
     /* file and line hold the "PATH:LINE: " that a script's message starts with. */
@@ -418,17 +418,28 @@ int main(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "--fmt")) return format_main(argc - 1, argv + 1);
     /* --user replaces the standard prelude with ~/.cmdr/prelude.cmdr. */
     int user = 0, trace = 0;
+    double seconds = 0; /* --limit-time; 0 for none. */
     for (int used; argc > 1; argc -= used, argv += used) {
         used = 1;
         if (!user && !strcmp(argv[1], "--user")) user = 1;
         else if (!trace && !strcmp(argv[1], "--trace")) trace = 1;
         else if (!errors_json && argc > 2 && !strcmp(argv[1], "--errors") && !strcmp(argv[2], "json")) errors_json = used = 2;
+        else if (!seconds && argc > 2 && !strcmp(argv[1], "--limit-time")) {
+            char *error = NULL;
+            if (cmdr_number(argv[2], &seconds, &error) || !(seconds > 0)) {
+                fprintf(stderr, "cmdr: --limit-time: %s is not a number of seconds above 0\n", argv[2]);
+                free(error);
+                return 2;
+            }
+            used = 2;
+        }
         else break;
     }
     int command = argc > 1 && !strcmp(argv[1], "-c");
-    int check = !trace && argc > 2 && !strcmp(argv[1], "--check") && argv[2][0] != '-';
+    int check = !trace && !seconds && argc > 2 && !strcmp(argv[1], "--check") && argv[2][0] != '-';
     if ((command && argc != 3) || (!command && !check && argc > 1 && argv[1][0] == '-')) {
-        fprintf(stderr, "usage: cmdr [--user] [--trace] [--errors json] [-c PIPELINE | FILE [ARG ...]]\n"
+        fprintf(stderr, "usage: cmdr [--user] [--trace] [--errors json] [--limit-time SECONDS]\n"
+                        "            [-c PIPELINE | FILE [ARG ...]]\n"
                         "       cmdr [--user] [--errors json] --check FILE ...\n"
                         "       cmdr --fmt [--flat] [--check | -w] [FILE ...]\n       cmdr --version\n");
         return 2;
@@ -460,6 +471,7 @@ int main(int argc, char **argv)
     char **modules = add_extensions(session);
     int status = load(session, path, 0, NULL);
     if (trace) cmdr_set_trace(trace_call, NULL); /* Not the prelude. */
+    if (seconds) cmdr_session_limit(session, seconds, 0);
     if (!status) {
         if (command) {
             status = evaluate_lines(session, argv[2]);

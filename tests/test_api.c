@@ -618,6 +618,99 @@ static void failures(void)
     }
 }
 
+static int session_eval(const cmdr *repl, void *user, size_t argc, const cmdr_value *argv,
+                        cmdr_value *result, char **error)
+{
+    (void)repl;
+    (void)argc;
+    return cmdr_session_eval(user, cmdr_text_of(&argv[0]), result, error);
+}
+
+/* line fails with a limit's message and kind, once, soon, and with its program reaped. */
+static void over(cmdr_session *session, const char *line, const char *limit)
+{
+    cmdr_value value;
+    char *error;
+    cmdr_failure f;
+    double start = seconds();
+    CHECK(cmdr_session_eval(session, line, &value, &error) == 1);
+    int named = error && !strncmp(error, limit, strlen(limit)) && !strstr(error + strlen(limit), "limit of");
+    if (!named) fprintf(stderr, "%s: %s\n", line, error ? error : "no error");
+    CHECK(named);
+    CHECK(!cmdr_last_failure(&f) && f.kind == CMDR_FAILURE_LIMIT && f.line == 1);
+    CHECK(seconds() - start < 5);
+    CHECK(waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD);
+    CHECK(!cmdr_interrupted());
+    free(error);
+    expect(session, "text ok", "ok\n"); /* The next line starts afresh. */
+}
+
+/* Under ASan the measured heap does not shrink when memory is freed. */
+#if defined(__SANITIZE_ADDRESS__)
+enum { HEAP_SHRINKS = 0 };
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+enum { HEAP_SHRINKS = 0 };
+#else
+enum { HEAP_SHRINKS = 1 };
+#endif
+#else
+enum { HEAP_SHRINKS = 1 };
+#endif
+
+static void limits(void)
+{
+    cmdr_command commands[] = {{.name = "eval", .run = session_eval, .args = CMDR_ARGS(1, 1), .text = 1}};
+    const cmdr table = {commands, 1, &cmdr_primitives};
+    char *out_text = NULL;
+    size_t out_size = 0;
+    FILE *out = open_memstream(&out_text, &out_size);
+    cmdr_session *session = cmdr_session_open(&table, 1, out);
+    commands[0].user = session;
+    const char *time = "time limit of 0.2 seconds reached: ";
+    CHECK(!cmdr_session_limit(session, 0.2, 0));
+    over(session, "run sleep 30", time);
+    over(session, "list timeout 60 | run-with sleep 30", time);
+    over(session, "list $(list $(list) sleep 30) $(list $(list) sleep 30) | run-all 1", time);
+    over(session, "repeat 1000000 { () repeat 1000000 { () text a } }", time);
+    over(session, "retry 9 every 60 { () fail a }", time);
+    over(session, "try { () run sleep 30 } { (e) text $e }", time);
+    /* One command that would write a terabyte. */
+    over(session, "repeat 20 { () text a } | fold a { (s _) concat $s $s } | with { (m) replace $m a $m }", time);
+    over(session, "text 'run sleep 30' | eval", time);
+    over(session, "try { () text 'run sleep 30' | eval } caught", time);
+    /* A program's own timeout, when shorter, is still a value. */
+    expect(session, "list timeout 0.05 | run-with sleep 30 | nth 1", "timeout\n");
+    /* Each pipeline of a script has the whole limit. */
+    const char *script = "run sleep 0.12\nrun sleep 0.12\ntext done\n";
+    char *error;
+    CHECK(!cmdr_session_source(session, script, "s", &error) && !error);
+    fflush(out);
+    CHECK(strstr(out_text, "done\n"));
+    CHECK(!cmdr_session_limit(session, 0, 0));
+    expect(session, "run sh -c 'sleep 0.3; echo done'", "done\n");
+
+    if (HEAP_SHRINKS && !cmdr_session_limit(session, 0, 10000000)) { /* 1 where the heap is not measured. */
+        const char *memory = "memory limit of 10000000 bytes reached: ";
+        cmdr_value ignored;
+        CHECK(!cmdr_session_eval(session, "repeat 20 { () text a } | fold a { (s _) concat $s $s } | as mega", &ignored, &error));
+        over(session, "repeat 50 { () text a } | fold a { (s _) concat $s $s } | length", memory);
+        over(session, "try { () repeat 50 { () text a } | fold a { (s _) concat $s $s } } caught", memory);
+        over(session, "repeat 1000000 { () text aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa } | count", memory);
+        /* One command that would make a terabyte, as a line's last stage. */
+        over(session, "replace $mega a $mega", memory);
+        over(session, "text 'replace $mega a $mega' | eval", memory);
+        over(session, "run sh -c 'yes | head -c 50000000'", memory);
+        /* Memory in use counts, not all that was allocated: 500 MB here. */
+        expect(session, "repeat 500 { () concat $mega b | length } | count", "500\n");
+    } else {
+        puts("test_api: memory limits not measured here");
+    }
+    cmdr_session_close(session);
+    fclose(out);
+    free(out_text);
+}
+
 int main(void)
 {
     host_commands();
@@ -637,6 +730,7 @@ int main(void)
     joining();
     syntax_and_format();
     failures();
+    limits();
     puts("test_api: ok");
     return 0;
 }

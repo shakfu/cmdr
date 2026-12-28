@@ -1,11 +1,18 @@
 #include "cmdr.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#elif defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 /* Recursion limits: calls and sub-pipelines together, and block literals,
  * nest at most MAX_CALL_DEPTH deep, and cmdr_clone rejects values nested more than
@@ -79,7 +86,8 @@ static void finish_line(const cmdr *repl, const char *text, int status, int chec
             position(text, f->start, &f->line, &f->column);
             position(text, f->end, &f->end_line, &f->end_column);
         }
-        if (cmdr_interrupted()) f->kind = CMDR_FAILURE_INTERRUPTED;
+        if (cmdr_over_limit()) f->kind = CMDR_FAILURE_LIMIT;
+        else if (cmdr_interrupted()) f->kind = CMDR_FAILURE_INTERRUPTED;
         else if (!checked && f->kind >= CMDR_FAILURE_ERROR)
             f->kind = status == CMDR_MISMATCH ? CMDR_FAILURE_MISMATCH : CMDR_FAILURE_ERROR;
         f->checked = checked;
@@ -128,13 +136,96 @@ void cmdr_set_trace(cmdr_trace_fn fn, void *data)
     trace_data = data;
 }
 
+static _Thread_local cmdr_limits limits;
+_Atomic int cmdr_limiting;
+
+double cmdr_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+size_t cmdr_heap(void)
+{
+#if defined(__APPLE__)
+    malloc_statistics_t s;
+    malloc_zone_statistics(NULL, &s);
+    return s.size_in_use;
+#elif defined(__GLIBC__)
+#if __GLIBC_PREREQ(2, 33)
+    struct mallinfo2 m = mallinfo2();
+    return m.uordblks + m.hblkhd;
+#else
+    struct mallinfo m = mallinfo(); /* Wraps at 4 GB. */
+    return (size_t)(unsigned)m.uordblks + (unsigned)m.hblkhd;
+#endif
+#else
+    return 0;
+#endif
+}
+
+void cmdr_begin_limits(double seconds, size_t bytes, cmdr_limits *outer)
+{
+    *outer = limits;
+    double deadline = seconds > 0 ? cmdr_now() + seconds : 0;
+    if (deadline && (!limits.deadline || deadline < limits.deadline)) limits.deadline = deadline;
+    if (!bytes) return;
+    size_t used = cmdr_heap(), ceiling = bytes < SIZE_MAX - used ? used + bytes : SIZE_MAX;
+    if (limits.ceiling && limits.ceiling <= ceiling) return;
+    limits.ceiling = ceiling;
+    limits.spent = 0;
+    limits.step = bytes / 16 > 65536 ? bytes / 16 : 65536; /* Measuring takes about 0.1 ms. */
+}
+
+void cmdr_end_limits(double seconds, size_t bytes, const cmdr_limits *outer, int status,
+                     char **error)
+{
+    int over = limits.over;
+    int own = over == CMDR_OVER_TIME ? limits.deadline != outer->deadline
+                                     : limits.ceiling != outer->ceiling;
+    limits = *outer;
+    if (!over) return;
+    if (!own) {
+        limits.over = over;
+        return;
+    }
+    if (!status) return;
+    char *inner = *error, what[64];
+    if (over == CMDR_OVER_TIME) snprintf(what, sizeof(what), "time limit of %g seconds", seconds);
+    else snprintf(what, sizeof(what), "memory limit of %zu bytes", bytes);
+    cmdr_error(error, "%s reached: %s", what, inner ? inner : "interrupted");
+    free(inner);
+}
+
+int cmdr_over_limit(void)
+{
+    if (!limits.over && limits.deadline && cmdr_now() >= limits.deadline) limits.over = CMDR_OVER_TIME;
+    return limits.over;
+}
+
+int cmdr_over_memory(void) { return limits.over == CMDR_OVER_MEMORY; }
+double cmdr_deadline(void) { return limits.deadline ? limits.deadline : INFINITY; }
+
+/* The line goes over its limit; its command finishes, since an allocation
+ * cannot fail. */
+static void spend(size_t n)
+{
+    if ((limits.spent += n + 16) < limits.step) return; /* 16 for malloc's own use. */
+    limits.spent = 0;
+    if (!limits.over && cmdr_heap() > limits.ceiling) limits.over = CMDR_OVER_MEMORY;
+}
+
 void *cmdr_realloc(void *p, size_t count, size_t size)
 {
     /* Never a zero-byte request, whose realloc result may be NULL. */
     if (!count) count = 1;
     if (!size) size = 1;
     int fits = count <= SIZE_MAX / size;
-    if (fits && (p = realloc(p, count * size))) return p;
+    if (fits && (p = realloc(p, count * size))) {
+        if (cmdr_limiting && limits.ceiling) spend(count * size);
+        return p;
+    }
     if (out_of_memory) out_of_memory(out_of_memory_data, fits ? count * size : SIZE_MAX);
     fputs("cmdr: out of memory\n", stderr);
     exit(1);
@@ -1554,6 +1645,8 @@ int cmdr_call(const cmdr *repl, const char *name, size_t argc,
     int status = command->run ? command->run(repl, command->user, argc, argv, result, error)
         : call_block(command->block, name, argc, argv, result, error);
     --call_depth;
+    /* The last stage has no later call to catch it. */
+    if (!status && cmdr_limiting && cmdr_over_memory()) status = cmdr_error(error, "interrupted");
     if (status) cmdr_free(result);
     return status;
 }

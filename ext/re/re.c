@@ -172,8 +172,8 @@ static int scan(enum mode mode, const char *name, const char *text, const char *
     }
     if (mode != REPLACE) *result = cmdr_list();
     const char *p = text, *piece = text, *previous = NULL;
-    int rc;
-    for (;;) {
+    int rc = 0;
+    while (!cmdr_interrupted()) {
         const char *base = p == text ? text : p - 1;
         if (p == text) rc = regexec(&re, text, n, m, 0);
         else if (!(rc = regexec(&later, base, n + 1, w, 0))) memcpy(m, w + 1, n * sizeof(*m));
@@ -193,10 +193,10 @@ static int scan(enum mode mode, const char *name, const char *text, const char *
     }
     regfree(&re);
     regfree(&later);
-    if (rc && rc != REG_NOMATCH) {
+    if (cmdr_interrupted() || (rc && rc != REG_NOMATCH)) {
         if (out) { fclose(out); free(out_text); }
         else cmdr_free(result);
-        return cmdr_error(error, "%s: regexec failed", name);
+        return cmdr_error(error, cmdr_interrupted() ? "%s: interrupted" : "%s: regexec failed", name);
     }
     if (mode == SPLIT && *text) /* Like split, empty text is an empty list. */
         cmdr_push(result, cmdr_text(piece, strlen(piece)));

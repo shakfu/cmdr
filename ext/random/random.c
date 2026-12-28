@@ -304,7 +304,8 @@ COMMAND(choices_command)
             j = (size_t)floor(random_double() * (double)n);
         }
         cmdr_value item;
-        if ((status = cmdr_clone(cmdr_item(&list, j), &item, error))) {
+        if (cmdr_interrupted()) status = cmdr_error(error, "random.choices: interrupted");
+        if (status || (status = cmdr_clone(cmdr_item(&list, j), &item, error))) {
             cmdr_free(result);
             goto done;
         }

@@ -164,6 +164,10 @@ COMMAND(replace_command)
     const char *p = argv[0].text, *search = argv[1].text, *match;
     buffer b = {0};
     while ((match = strstr(p, search))) {
+        if (cmdr_interrupted()) {
+            free(b.data);
+            return cmdr_error(error, "replace: interrupted");
+        }
         put(&b, p, (size_t)(match - p));
         put(&b, argv[2].text, strlen(argv[2].text));
         p = match + strlen(search);
@@ -249,13 +253,14 @@ static int slurp(FILE *file, const char *what, cmdr_value *result, char **error)
     buffer b = {0};
     char chunk[4096];
     size_t n;
-    while ((n = fread(chunk, 1, sizeof(chunk), file))) {
+    while (!cmdr_interrupted() && (n = fread(chunk, 1, sizeof(chunk), file))) {
         if (memchr(chunk, '\0', n)) {
             free(b.data);
             return cmdr_error(error, "%s: binary data is not supported", what);
         }
         put(&b, chunk, n);
     }
+    if (cmdr_interrupted()) { free(b.data); return cmdr_error(error, "%s: interrupted", what); }
     if (ferror(file)) { free(b.data); return cmdr_error(error, "%s: read failed", what); }
     return finish(&b, result);
 }
@@ -320,13 +325,6 @@ typedef struct {
     int detach;       /* Own session, stdin from /dev/null, no output unless out or err. */
 } process;
 
-static double now(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
-}
-
 /* Atomic, not volatile sig_atomic_t: a signal handler sets it, and every
  * thread's cmdr_call reads it. */
 static atomic_int interrupted;
@@ -362,7 +360,7 @@ void cmdr_interrupt(int on)
 
 int cmdr_interrupted(void)
 {
-    return interrupted;
+    return interrupted || (cmdr_limiting && cmdr_over_limit());
 }
 
 static int make_pipe(int p[2])
@@ -473,14 +471,15 @@ static pid_t wait_until(pid_t child, int *wait_status, double limit, int interru
     int w = -1, wake = interruptible ? wake_fds(&w) : -1;
     /* Polls rather than miss an interrupt it has no pipe for. */
     int watch = interruptible && wake < 0 ? -1 : watch_exit(child, wake);
-    double deadline = now() + limit;
+    double deadline = cmdr_now() + limit;
+    if (interruptible) deadline = fmin(deadline, cmdr_deadline());
     pid_t waited;
     for (;;) {
         waited = waitpid(child, wait_status, WNOHANG);
         if (waited > 0 || (waited < 0 && errno != EINTR)) break;
         /* One reading of the clock: a second, later one could go negative,
          * which poll takes as no timeout. */
-        double left = deadline - now();
+        double left = deadline - cmdr_now();
         if (left <= 0 || (interruptible && cmdr_interrupted())) {
             waited = 0;
             break;
@@ -869,7 +868,7 @@ static int run_jobs(job *jobs, size_t n, size_t width, char **error)
                 break;
             }
             j->state = 1;
-            j->deadline = j->p.timeout > 0 ? now() + j->p.timeout : INFINITY;
+            j->deadline = j->p.timeout > 0 ? cmdr_now() + j->p.timeout : INFINITY;
 #if defined(CMDR_KQUEUE)
             EV_SET(&change, j->s.child, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
             if (kq >= 0 && kevent(kq, &change, 1, NULL, 0, NULL)) ticking = 1;
@@ -879,7 +878,7 @@ static int run_jobs(job *jobs, size_t n, size_t width, char **error)
             if (j->watch < 0) ticking = 1;
 #endif
         }
-        double t = now(), until = INFINITY;
+        double t = cmdr_now(), until = cmdr_interrupted() ? INFINITY : cmdr_deadline();
         size_t watched = 0;
         for (size_t i = 0; i < next; ++i) {
             job *j = &jobs[i];
@@ -928,7 +927,7 @@ static int run_jobs(job *jobs, size_t n, size_t width, char **error)
         }
         if (!ticking) watch[0] = kq, watched = 1;
 #endif
-        double left = until - now(); /* Negative would make poll wait forever. */
+        double left = until - cmdr_now(); /* Negative would make poll wait forever. */
         block(watch, ticking ? 0 : watched, use_wake, left > 0 ? left : 0);
         settle(use_wake, w);
     }
@@ -1304,6 +1303,7 @@ COMMAND(join_command)
     int status = 0;
     for (size_t i = 0; i < list.count && !status; ++i) {
         if ((status = require_text("join", &list.items[i], error))) break;
+        if (cmdr_interrupted()) status = cmdr_error(error, "join: interrupted");
         if (i) put(&b, argv[1].text, strlen(argv[1].text));
         put(&b, list.items[i].text, strlen(list.items[i].text));
     }
@@ -1553,7 +1553,9 @@ COMMAND(format_command)
     buffer b = {0};
     int status = 0;
     for (const char *p = t; *p && !status;) {
-        if ((p[0] == '{' && p[1] == '{') || (p[0] == '}' && p[1] == '}')) {
+        if (cmdr_interrupted()) {
+            status = cmdr_error(error, "format: interrupted");
+        } else if ((p[0] == '{' && p[1] == '{') || (p[0] == '}' && p[1] == '}')) {
             put(&b, p, 1);
             p += 2;
         } else if (*p == '}') {

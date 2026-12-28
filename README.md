@@ -599,6 +599,7 @@ Syntax highlighting for Vim, Sublime Text, VS Code, Helix, and Zed is in [editor
 | `cmdr --user ...` | The REPL, `-c`, FILE, or `--check`, with `~/.cmdr/prelude.cmdr` in place of the standard prelude; an error if the file is missing |
 | `cmdr --trace ...` | The REPL, `-c`, or FILE, printing each command to stderr as `+ COMMAND ARGS`, then `= RESULT`, with long values cut. Arguments may hold secrets. |
 | `cmdr --errors json ...` | The REPL, `-c`, FILE, or `--check`, with each error as a JSON object; see [JSON errors](#json-errors) |
+| `cmdr --limit-time SECONDS ...` | The REPL, `-c`, or FILE, failing each pipeline that runs longer than SECONDS and stopping its program. `try` does not catch it. A regex match or a blocking read is not stopped |
 | `cmdr --version` | Prints the version |
 
 Options come before FILE, in any order. `--fmt` must be the first argument.
@@ -616,7 +617,7 @@ $ cmdr --errors json -c 'text x | write f | take'
 
 | Key | Value |
 |-|-|
-| `kind` | `syntax`, `name`, `arguments`, `error`, `mismatch`, or `interrupted` |
+| `kind` | `syntax`, `name`, `arguments`, `error`, `mismatch`, `interrupted`, or `limit`, from `--limit-time` |
 | `message` | The text form's message, without its `cmdr: PATH:LINE: ` |
 | `phase` | `check`: no stage of the pipeline ran. `run`: earlier stages may have had effects |
 | `file` | The script, or the one it imports or loads that failed. Absent for `-c` and stdin |
@@ -739,6 +740,17 @@ cmdr_session_close(session);
 - `cmdr_scan` splits source into tokens with the parser's rules, tolerating unfinished input, for a host's highlighting or completion. The REPL highlights with it.
 
 - `cmdr_set_trace` calls a function around each command, for a log or an audit trail.
+
+- `cmdr_session_limit` limits each line's time and added heap, so a line from a model or a user cannot hang or exhaust the host. `try` does not catch a passed limit, and a running program is stopped as Ctrl-C stops it:
+
+  ```c
+  cmdr_session_limit(session, 2, 64 << 20); /* 2 seconds, 64 MB; 0 for no limit. */
+  ```
+
+  - A script's pipelines each get the whole limit. A line that `load` or `import` runs counts toward the line that called it.
+  - Limits are checked between commands, inside loops that call blocks, and while waiting for a program. One long regex match or a blocking read, as of a FIFO or a terminal, is not stopped.
+  - The memory limit does not cover a program's own memory. It counts the whole process's heap, so other threads' allocations count, and a command may pass it before it fails. It works on macOS and glibc; elsewhere a memory limit returns 1 and sets nothing.
+  - A line can still write files and start programs with `spawn` that outlive it. Limits are not a sandbox.
 
 - `cmdr_session_check` checks a script as `cmdr --check` does.
 

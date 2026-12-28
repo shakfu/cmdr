@@ -57,6 +57,8 @@ struct cmdr_session {
     int effects;
     int checking; /* Scripts are checked, not run; see cmdr_session_check. */
     FILE *out;
+    double seconds; /* Limits on each line; 0 for none. */
+    size_t bytes;
     const cmdr *host; /* The host's commands, ending in the primitives. */
     definition *nodes;
     module **modules;
@@ -843,7 +845,22 @@ const cmdr *cmdr_session_commands(const cmdr_session *session)
 int cmdr_session_eval(cmdr_session *session, const char *line, cmdr_value *result,
                       char **error)
 {
-    return cmdr_eval(session->head.parent, line, result, error);
+    if (!(session->seconds > 0) && !session->bytes)
+        return cmdr_eval(session->head.parent, line, result, error);
+    cmdr_limits outer;
+    cmdr_begin_limits(session->seconds, session->bytes, &outer);
+    int status = cmdr_eval(session->head.parent, line, result, error);
+    cmdr_end_limits(session->seconds, session->bytes, &outer, status, error);
+    return status;
+}
+
+int cmdr_session_limit(cmdr_session *session, double seconds, size_t bytes)
+{
+    if (bytes && !cmdr_heap()) return 1;
+    cmdr_limiting = 1;
+    session->seconds = seconds;
+    session->bytes = bytes;
+    return 0;
 }
 
 int cmdr_print(const cmdr_value *value, FILE *out)

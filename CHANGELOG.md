@@ -58,6 +58,10 @@
 
 - `--errors json` and `cmdr_last_failure`: each failure's kind, position, command, and usage, and whether any stage of its pipeline ran. A host or coding agent had to parse messages, and a script's named only the line its pipeline started on. A def's failure is placed at the call, not in its body, since the caller wrote the call. The C API copies a per-thread record over adding a parameter to `cmdr_eval`, so existing hosts compile unchanged.
 
+- Embedding: `cmdr_session_limit` limits each line's time and added heap. A line over a limit fails as an interrupted one does, with failure kind `CMDR_FAILURE_LIMIT`, and `cmdr_interrupted` reports it, so an extension that already checks that function needs no change. A host could stop a line only from a signal handler or another thread, with a flag that stopped every session. Memory is measured from the allocator over counting `cmdr_realloc`, which cannot see `free`: a long loop that reuses memory would pass such a limit. `replace`, `join`, `format`, `re.replace`, and `random.choices` now also stop on an interrupt.
+
+- `cmdr --limit-time SECONDS` sets that time limit on each pipeline, for coding agents that call `cmdr` without a timeout of their own. Per pipeline over per process, so the REPL and long scripts can use it.
+
   ```text
   cmdr --errors json -c 'text x | write f | take'
   ```

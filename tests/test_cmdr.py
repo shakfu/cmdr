@@ -941,6 +941,32 @@ class Commands(unittest.TestCase):
             self.assertEqual(errors('-c', 'text a', code=0), [])
         self.assertEqual(self.run_input('', '--errors', 'xml').returncode, 2)
 
+    def test_limit_time(self):
+        def run(*args, stdin=''):
+            start = time.monotonic()
+            result = subprocess.run([str(BINARY), '--limit-time', *args], input=stdin,
+                                    capture_output=True, text=True, timeout=20)
+            self.assertLess(time.monotonic() - start, 10)
+            return result
+        message = 'time limit of 0.3 seconds reached: run sleep: interrupted'
+        result = run('0.3', '-c', "text a\ntry { () run sleep 30 } caught\ntext b")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, 'a\n', f'cmdr: {message}\n'))
+        # Piped stdin continues, and each pipeline has the whole limit.
+        result = run('0.3', stdin='run sleep 30\nrun sleep 0.2\nrun sleep 0.2\ntext b\n')
+        self.assertEqual((result.returncode, result.stdout.strip(), result.stderr), (1, 'b', f'cmdr: {message}\n'))
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 's.cmdr'
+            script.write_text('text a\nrun sleep 30\ntext b\n')
+            result = run('0.3', '--errors', 'json', str(script))
+            e = json.loads(result.stderr)
+            self.assertEqual((result.returncode, result.stdout, e['kind'], e['phase'], e['line'], e['message']),
+                             (1, 'a\n', 'limit', 'run', 2, message))
+        self.assertEqual(run('5', '-c', 'text a').stdout, 'a\n')
+        for args in [['0', '-c', 'text a'], ['-1', '-c', 'text a'], ['x', '-c', 'text a'], ['nan', '-c', 'text a'],
+                     ['1', '--limit-time', '1', '-c', 'text a'], ['1', '--check', 'x.cmdr'], []]:
+            with self.subTest(args=args):
+                self.assertEqual(run(*args).returncode, 2)
+
     def test_check_repository(self):
         scripts = [p for d in ['ext', 'examples/agent'] for p in sorted((ROOT / d).glob('**/*.cmdr'))
                    if p.parent.parent.name != 'ext']
@@ -1056,7 +1082,8 @@ class Commands(unittest.TestCase):
             self.assertIn('missing', missing.stderr)
         usage = subprocess.run([str(BINARY), '-x'], capture_output=True, text=True, timeout=20)
         self.assertEqual(usage.returncode, 2)
-        self.assertIn('usage: cmdr [--user] [--trace] [--errors json] [-c PIPELINE | FILE [ARG ...]]', usage.stderr)
+        self.assertIn('usage: cmdr [--user] [--trace] [--errors json] [--limit-time SECONDS]\n'
+                      '            [-c PIPELINE | FILE [ARG ...]]\n', usage.stderr)
         usage = subprocess.run([str(BINARY), '-c', 'text x', 'extra'], capture_output=True,
                                text=True, timeout=20)
         self.assertEqual(usage.returncode, 2)
