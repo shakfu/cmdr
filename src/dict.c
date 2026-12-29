@@ -1,3 +1,4 @@
+/* Dicts: dict and the dict.* commands. */
 #define _POSIX_C_SOURCE 200809L
 #include "cmdr.h"
 
@@ -49,11 +50,11 @@ static int put_pairs(const char *name, cmdr_value *dict, size_t argc, const cmdr
     return 0;
 }
 
-COMMAND(of_command)
+COMMAND(dict_command)
 {
-    if (argc % 2) return cmdr_error(error, "usage: dict.of [KEY VALUE ...]");
+    if (argc % 2) return cmdr_error(error, "usage: dict [KEY VALUE ...]");
     *result = cmdr_dict();
-    return put_pairs("dict.of", result, argc, argv, error);
+    return put_pairs("dict", result, argc, argv, error);
 }
 
 COMMAND(from_items_command)
@@ -202,29 +203,19 @@ COMMAND(keys_command) { return list_of(KEYS, "dict.keys", argc, argv, result, er
 COMMAND(values_command) { return list_of(VALUES, "dict.values", argc, argv, result, error); }
 COMMAND(items_command) { return list_of(ITEMS, "dict.items", argc, argv, result, error); }
 
-COMMAND(count_command)
-{
-    if (argc != 1) return cmdr_error(error, "usage: dict.count DICT");
-    if (require_dict("dict.count", &argv[0], error)) return 1;
-    char n[24];
-    *result = cmdr_text(n, (size_t)snprintf(n, sizeof(n), "%zu", cmdr_count(&argv[0])));
-    return 0;
-}
-
 #define VALUE(n, u, lo, hi, d, f) {.name = n, .usage = u, .args = CMDR_ARGS(lo, hi), .docstring = d, .run = f}
 static const cmdr_command commands[] = {
-    VALUE("of", "of [KEY VALUE ...]", 0, CMDR_ANY, "Return a dict; a repeated KEY keeps its place and the last VALUE", of_command),
-    VALUE("from-items", "from-items LIST", 1, 1, "Return a dict of a list of KEY VALUE pairs", from_items_command),
-    VALUE("get", "get DICT KEY [KEY ...]", 2, CMDR_ANY, "Return the value under KEY, then under the next KEY in that; a mismatch if there is none", get_command),
-    {.name = "map", .usage = "map DICT BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 2),
+    VALUE("dict", "dict [KEY VALUE ...]", 0, CMDR_ANY, "Return a dict; a repeated KEY keeps its place and the last VALUE", dict_command),
+    VALUE("dict.from-items", "dict.from-items LIST", 1, 1, "Return a dict of a list of KEY VALUE pairs", from_items_command),
+    VALUE("dict.get", "dict.get DICT KEY [KEY ...]", 2, CMDR_ANY, "Return the value under KEY, then under the next KEY in that; a mismatch if there is none", get_command),
+    {.name = "dict.map", .usage = "dict.map DICT BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 2),
      .docstring = "Replace each value with BLOCK's result for KEY VALUE", .run = map_command},
-    VALUE("has", "has DICT KEY", 2, 2, "Return DICT if it has KEY", has_command),
-    VALUE("set", "set DICT KEY VALUE [KEY VALUE ...]", 3, CMDR_ANY, "Return DICT with each KEY set to VALUE", set_command),
-    VALUE("unset", "unset DICT [KEY ...]", 1, CMDR_ANY, "Return DICT without the KEYs; a missing KEY is ignored", unset_command),
-    VALUE("merge", "merge DICT [DICT ...]", 1, CMDR_ANY, "Return the entries of each DICT; later ones win", merge_command),
-    VALUE("keys", "keys DICT", 1, 1, "List the keys, in order", keys_command),
-    VALUE("values", "values DICT", 1, 1, "List the values, in order", values_command),
-    VALUE("items", "items DICT", 1, 1, "List KEY VALUE pairs, in order", items_command),
-    VALUE("count", "count DICT", 1, 1, "Count entries", count_command),
+    VALUE("dict.has", "dict.has DICT KEY", 2, 2, "Return DICT if it has KEY", has_command),
+    VALUE("dict.set", "dict.set DICT KEY VALUE [KEY VALUE ...]", 3, CMDR_ANY, "Return DICT with each KEY set to VALUE", set_command),
+    VALUE("dict.unset", "dict.unset DICT [KEY ...]", 1, CMDR_ANY, "Return DICT without the KEYs; a missing KEY is ignored", unset_command),
+    VALUE("dict.merge", "dict.merge DICT [DICT ...]", 1, CMDR_ANY, "Return the entries of each DICT; later ones win", merge_command),
+    VALUE("dict.keys", "dict.keys DICT", 1, 1, "List the keys, in order", keys_command),
+    VALUE("dict.values", "dict.values DICT", 1, 1, "List the values, in order", values_command),
+    VALUE("dict.items", "dict.items DICT", 1, 1, "List KEY VALUE pairs, in order", items_command),
 };
-const cmdr cmdr_ext_dict = {commands, sizeof(commands) / sizeof(commands[0]), NULL};
+const cmdr cmdr_dict_commands = {commands, sizeof(commands) / sizeof(commands[0]), NULL};

@@ -2,11 +2,9 @@
 # of steps. `import agent` binds these definitions as agent.NAME; see ../README.md.
 # Needs the dict, env, fs, json, lists, os, proc, re, time, and utf8 extensions.
 
-import dict
 import env
 import fs
 import json
-import lists
 import os
 import proc
 import re
@@ -39,7 +37,7 @@ def agent-cursor { (p d m mode) list cursor-agent -p --output-format text --sand
 def llama-url { () env.or CMDR_AGENT_LLAMA_URL http://127.0.0.1:8080 } "Base URL of llama-server"
 def llama-max { () env.or CMDR_AGENT_LLAMA_MAX_BYTES 200000 } "Largest project text sent to llama"
 def git-in { (d args) list dir $d | run-with git -c core.fsmonitor=false -c core.hooksPath=/dev/null $args | agent-out } "Run git ARGS in DIR without its fsmonitor or hooks; return stdout"
-def edit-prefixes { (p) split $p / | lists.accumulate { (a c) path-join $a $c } } "a, a/b, a/b/c for a/b/c"
+def edit-prefixes { (p) split $p / | list.accumulate { (a c) path-join $a $c } } "a, a/b, a/b/c for a/b/c"
 def tracked { (d) git-in $d $(list ls-files) | lines | keep { (f) edit-prefixes $f | all { (x) path-join $d $x | not { fs.is-link } } | $d | path-join $f | fs.is-file } } "Tracked files in DIR that are regular files on disk, not through a link"
 def llama-file { (d f) format "### {}\n```\n{}\n```" $f $(path-join $d $f | try { read } "(unreadable)" | or { utf8.valid } "(not UTF-8)") }
 def llama-context { (d) tracked $d | each { (f) llama-file $d $f } | join "\n\n" | let c | length $c | check { le $(llama-max) } "project exceeds CMDR_AGENT_LLAMA_MAX_BYTES" | $c } "Every tracked file in DIR, under a heading"
@@ -160,8 +158,8 @@ def state { (id) run-state $id | if { equals running } { (s) or { () run-live $i
 def holder { (d) runs | keep { (id) run-read $id dir | equals $d | $id | state | equals running } } "Live runs that may write in DIR"
 def lock-check { (a d) first $a | if { equals ask } { (_) list } else { (_) holder $d } | check { empty } $(concat "a run is already writing in " $d) } "Fail if ARGS may write in DIR while a live run may too"
 def new-run { () new-path | fs.temp-dir | path-basename } "Make a run directory; return its id"
-def run-record { (id a d) list dir $d argv $(unwords $a) started $(time.now) state running | lists.batched 2 | for { (kv) nth $kv 2 | run-put $id $(nth $kv 1) } } "Write run ID's first files, its state last"
-def spawn-options { (id) list err $(run-file $id run.err) env $(dict.of CMDR_AGENT_RUN_ID $id) }
+def run-record { (id a d) list dir $d argv $(unwords $a) started $(time.now) state running | list.batched 2 | for { (kv) nth $kv 2 | run-put $id $(nth $kv 1) } } "Write run ID's first files, its state last"
+def spawn-options { (id) list err $(run-file $id run.err) env $(dict CMDR_AGENT_RUN_ID $id) }
 def start-in { (a d) lock-check $a $d | with { (_) new-run } | let id | run-record $id $a $d | $id | spawn-options | spawn $(cmdr-exe) $(path-join $home-dir run.cmdr) $a | run-put $id pid | $id } "Spawn ARGS as a run in DIR; return its id"
 def start { (a) cli-check $a | nth 2 | check { fs.is-dir } "not a directory" | real-dir | let d | $a | start-in $d } "Run the command line ARGS, CMD DIR ..., in its own session; return its run id at once"
 def run-detached { (a) env.get CMDR_AGENT_RUN_ID | let id | try { () cli $a | run-put $id result | $id | run-end done } { (e) run-put $e $id error | $id | run-end failed } } "The body of a detached run: run ARGS, then record its result or error"

@@ -1,6 +1,6 @@
 # argparse
 
-Parse a script's options and positional arguments into a [dict](../dict/README.md), after Python's `argparse`.
+Parse a script's options and positional arguments into a [dict](../../docs/dict.md), after Python's `argparse`.
 
 | Command | Result |
 |-|-|
@@ -21,7 +21,6 @@ SPEC is a list with one text per argument:
 
 ```text
 import argparse
-import dict
 import io
 
 list '-h --help' '-v --verbose' '-j --jobs N=1' '[target]' | as spec

@@ -4,13 +4,13 @@
 
 ### Added
 
-- Dicts, through the `dict` module: text keys mapped to any values, in insertion order. Only `dict.*` commands and `json.to-dict` make one, so no existing command returns a dict and no script changes meaning. A dict prints as KEY, tab, VALUE lines, so its output stays data; one with non-text values, tabs, or newlines cannot print. A dict kind over the typed values of [docs/dev/rich-types.md](docs/dev/rich-types.md), because those change what `3`, `true`, and `sort` mean. See [ext/dict/README.md](ext/dict/README.md).
+- Dicts: text keys mapped to any values, in insertion order. `dict [KEY VALUE ...]` makes one, the `dict.*` commands read and change it, and `count` counts its entries. All are built in, as `list` is and as both are in Python. Only these and module commands such as `json.to-dict` make one, so no existing command returns a dict and no script changes meaning. A dict prints as KEY, tab, VALUE lines, so its output stays data; one with non-text values, tabs, or newlines cannot print. A dict kind over the typed values of [docs/dev/rich-types.md](docs/dev/rich-types.md), because those change what `3`, `true`, and `sort` mean. See [docs/dict.md](docs/dict.md).
 
   ```text
   read reply.json | json.to-dict | dict.get model | json.text
   ```
 
-- Modules `base64`, `hashlib`, `glob`, and `csv`, after Python's modules of those names. Each command that reads data also has a file form, `base64.encode-file` and `hashlib.sha256-file`, since text cannot hold a NUL byte. `glob.glob` refuses `**`, which glob(3) reads as `*`, so a recursive meaning can come in 1.x without changing a result. `csv` follows Python's `excel` dialect, but writes `\n` line endings and rejects malformed quoting and ragged `csv.dicts` rows where Python is lenient. See each module's README.
+- Modules `base64`, `hashlib`, `glob`, and `csv`, after Python's modules of those names. Each command that reads data also has a file form, `base64.encode-file` and `hashlib.sha256-file`, since text cannot hold a NUL byte. `glob.glob` reads a `**` component as any number of directories, as Python does with `recursive=True`, but does not follow links, which can loop. `csv` follows Python's `excel` dialect, but writes `\n` line endings and rejects malformed quoting and ragged `csv.dicts` rows where Python is lenient. See each module's README.
 
   ```text
   read data.csv | csv.dicts | each { dict.get qty } | sum
@@ -71,6 +71,8 @@
 - Embedding: `.body = CMDR_BODY(AT, COUNT)` in `cmdr_command` declares where a command takes a block and how many values it gives it, so its lines get the check below.
 
 ### Changed
+
+- Breaking: the `lists` module is gone. Its commands are built in as `list.enumerate`, `list.zip`, `list.sort-by`, and so on: delete `import lists` and write `list.` for `lists.`. A `list` module would suggest that `list` itself needs an import. See [docs/list.md](docs/list.md).
 
 - `help` ends with a syntax summary, and two errors say how to fix the line. A line that fails and holds `(count $x)` suggests `$(count $x)`, and a block such as `{ read f }`, whose first command has one argument too many, suggests `{ () ... }`. In a trial, a model given only `help` never used `$(...)`, which `help` did not mention, and wrote `(...)` in 10 of its 11 failed runs.
 

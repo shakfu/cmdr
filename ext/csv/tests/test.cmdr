@@ -1,7 +1,6 @@
 # Each line must succeed; cmdr stops at the first that fails.
 
 import csv
-import dict
 
 csv.rows '' | count | equals 0
 csv.rows "a,b\nc,d\n" | each { join '|' } | join ';' | equals 'a|b;c|d'

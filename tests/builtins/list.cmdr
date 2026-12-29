@@ -1,0 +1,32 @@
+# Each line must succeed; cmdr stops at the first that fails.
+
+list a b c | list.enumerate | each { (p) unwords $p } | join , | equals "1 a,2 b,3 c"
+text "a\nb\n" | list.enumerate 0 | each { (p) unwords $p } | join , | equals "0 a,1 b"
+list | list.enumerate | count | equals 0
+list.zip $(list a b c) $(list 1 2) | each { (p) unwords $p } | join , | equals "a 1,b 2"
+list.zip $(list a b) | each { (p) count $p } | join , | equals 1,1
+list.zip $(list a) $(list) | count | equals 0
+list.chain $(list a b) "c\nd" $(list) | join , | equals a,b,c,d
+list.chain | count | equals 0
+list $(list a b) c $(list) $(list $(list d)) | list.flatten | count | equals 4
+list $(list a b) c | list.flatten | join , | equals a,b,c
+list a b c | list.set-at 2 x | join , | equals a,x,c
+list a b c | list.set-at 3 $(list y z) | list.flatten | join , | equals a,b,y,z
+try { () list a | list.set-at 2 x } out | equals out
+list a b a | list.index-of a | equals 1
+list a b a | list.index-of b | equals 2
+or { () list a b | list.index-of c } none | equals none
+# Sorts are stable; numeric keys sort as sort-n sorts.
+list bb a ccc dd | list.sort-by { length } | join , | equals a,bb,dd,ccc
+list 10 9 100 | list.sort-by { (x) $x } | join , | equals 10,100,9
+list 10 9 100 | list.sort-n-by { (x) $x } | join , | equals 9,10,100
+list b:2 a:1 c:2 | list.sort-n-by { (x) split $x : | last } | join , | equals a:1,b:2,c:2
+list ab ac b ad | list.group-by { take 1 } | each { (g) format "{}={}" $(first $g) $(last $g | join +) } | join , | equals a=ab+ac,b=b,a=ad
+list 1 2 3 4 5 | list.batched 2 | each { (b) join $b + } | join , | equals 1+2,3+4,5
+list | list.batched 3 | count | equals 0
+list 1 2 3 4 | list.accumulate { (a x) add $a $x } | join , | equals 1,3,6,10
+list x | list.accumulate { (a x) add $a $x } | join , | equals x
+text a/b/c | split / | list.accumulate { (p c) path-join $p $c } | join , | equals a,a/b,a/b/c
+# Extra arguments follow the item, as for each and fold.
+list a bb | list.sort-by { (x n) length $x | mul $n } -1 | join , | equals a,bb
+list 1 2 | list.accumulate { (a x k) add $a $x $k } 10 | join , | equals 1,13

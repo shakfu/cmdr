@@ -10,7 +10,6 @@ Read and write CSV, as Python's `csv` module with its default `excel` dialect.
 
 ```text
 cmdr> import csv
-cmdr> import dict
 cmdr> read data.csv | csv.dicts | each { dict.get qty } | sum
 5
 cmdr> list $(list name qty) $(list 'apple, red' 3) | csv.format

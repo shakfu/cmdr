@@ -10,7 +10,6 @@
 # namespace. See ../../README.md. Needs -DCMDR_MIDI=ON.
 
 import _midi
-import lists
 import num
 import random
 
@@ -19,12 +18,12 @@ def lookup { (table name) keep $table { (l) words $l | first | equals $name } | 
 
 # Items. Each layout is KIND, then the names of its fields in order.
 list "note kind start length key velocity channel" "cc kind start controller value channel" "program kind start program channel" "bend kind start value channel" "tempo kind start bpm" "rest kind start length" | as layouts "Item layouts, as KIND then field names"
-def slot { (n name) words $n | first | with { (k) layouts | lookup $k } | lists.index-of $name } "The position of field NAME in item N; a mismatch if its kind has none"
+def slot { (n name) words $n | first | with { (k) layouts | lookup $k } | list.index-of $name } "The position of field NAME in item N; a mismatch if its kind has none"
 def field { (n name) slot $n $name | with { (i) words $n | nth $i } } "Field NAME of item N"
-def put { (n name v) slot $n $name | with { (i) words $n | lists.set-at $i $v | unwords } } "Item N with field NAME set to V"
+def put { (n name v) slot $n $name | with { (i) words $n | list.set-at $i $v | unwords } } "Item N with field NAME set to V"
 def edit { (score kind name f) each $score { (n) or { () field $n kind | equals $kind | $n | field $name | with $f | with { (v) put $n $name $v } } $n } } "SCORE with block F applied to field NAME of each item of KIND"
-def append { (a b) lists.chain $a $b } "The items of A, then those of B"
-def flatten { (scores) lists.flatten $scores } "Join a list of scores into one"
+def append { (a b) list.chain $a $b } "The items of A, then those of B"
+def flatten { (scores) list.flatten $scores } "Join a list of scores into one"
 def keys { (k) try $k { words } $k } "KEYS as a list: a list as is, or text split into words"
 def at-least { (x lo) list $x $lo | max } "X, or LO if X is below it"
 def clamp { (x lo hi) at-least $x $lo | list $hi | min } "X limited to LO to HI"
@@ -44,7 +43,7 @@ def loop { (score n) end $score | with { (e) num.seq 0 $(sub $n 1) | each { (i) 
 # Building. Each starts at beat 0; shift, then, and sequence place it.
 def item { (kind start length key velocity channel) list $kind $start $length $(_midi.key $key) $velocity $channel | unwords } "One note item"
 def note { (key length=1 velocity=100 channel=1) item note 0 $length $key $velocity $channel | list } "A score of one note"
-def seq { (ks length=1 velocity=100 channel=1) keys $ks | lists.enumerate 0 | each { (p) nth $p 1 | mul $length | with { (t) nth $p 2 | if { equals . } { (_) list rest $t $length | unwords } else { (key) item note $t $length $key $velocity $channel } } } } "Play KEYS one after another, each LENGTH beats; a key of . is a rest"
+def seq { (ks length=1 velocity=100 channel=1) keys $ks | list.enumerate 0 | each { (p) nth $p 1 | mul $length | with { (t) nth $p 2 | if { equals . } { (_) list rest $t $length | unwords } else { (key) item note $t $length $key $velocity $channel } } } } "Play KEYS one after another, each LENGTH beats; a key of . is a rest"
 def chord { (ks length=1 velocity=100 channel=1) keys $ks | each { (k) item note 0 $length $k $velocity $channel } } "Play KEYS together for LENGTH beats"
 def cc { (controller value channel=1) list cc 0 $controller $value $channel | unwords | list } "A score of one control change"
 def program { (number channel=1) list program 0 $number $channel | unwords | list } "A score of one program change; NUMBER is 0 to 127"

@@ -16,7 +16,7 @@ hello+world
 
 Pipelines look like Unix pipes. They differ in five ways:
 
-- `|` passes a value, text or a list, as the next command's first argument. Numbers are text that arithmetic commands parse. The [dict](ext/dict/README.md) module adds dicts, which only commands in modules make. `$(...)` computes an argument in place. Values are never re-parsed: no word splitting, globbing, or implicit shell.
+- `|` passes a value, text or a list, as the next command's first argument. Numbers are text that arithmetic commands parse. [`dict`](docs/dict.md) makes a dict of text keys and any values. `$(...)` computes an argument in place. Values are never re-parsed: no word splitting, globbing, or implicit shell.
 
 - Blocks, `{ (a b) ... }`, pass code as values, with lexical scope and captured values. `each`, `keep`, `fold`, `try`, and `retry` take blocks, so loops and error handling stay inside the pipeline.
 
@@ -360,7 +360,7 @@ HELLO WORLD
 
 **`run-with OPTIONS PROGRAM [ARG ...]`** captures stderr and returns the exit status as data: `STATUS STDOUT STDERR`.
 
-- OPTIONS is a list of NAME VALUE pairs: `dir` sets the working directory, `stdin` the input, `timeout` a limit in seconds, and `group 1` runs the program in its own process group. `out PATH` and `err PATH` write stdout and stderr to PATH as the program runs, so another process can follow them; STDOUT and STDERR are still returned. `env` is a [dict](ext/dict/README.md) of variables to add to cmdr's own; PROGRAM is still found through cmdr's PATH. `stdin-file PATH` reads stdin from a file. `capture 0`, with `out`, leaves STDOUT empty. Both may name one file; STDOUT and STDERR are then both its merged contents. A relative PATH resolves from cmdr's working directory, not from `dir`.
+- OPTIONS is a list of NAME VALUE pairs: `dir` sets the working directory, `stdin` the input, `timeout` a limit in seconds, and `group 1` runs the program in its own process group. `out PATH` and `err PATH` write stdout and stderr to PATH as the program runs, so another process can follow them; STDOUT and STDERR are still returned. `env` is a [dict](docs/dict.md) of variables to add to cmdr's own; PROGRAM is still found through cmdr's PATH. `stdin-file PATH` reads stdin from a file. `capture 0`, with `out`, leaves STDOUT empty. Both may name one file; STDOUT and STDERR are then both its merged contents. A relative PATH resolves from cmdr's working directory, not from `dir`.
 
 - Past the limit the program gets SIGTERM, then SIGKILL a second later. Its own children are signalled only with `group 1`. A program in its own group does not get Ctrl-C from the terminal, and cannot read the terminal.
 
@@ -472,7 +472,6 @@ The table summarizes each module; its README lists the commands.
 | [argparse](ext/argparse/README.md) | Script options and arguments as a dict, after Python's `argparse` |
 | [base64](ext/base64/README.md) | Base64 encoding and decoding of text and files |
 | [csv](ext/csv/README.md) | Read CSV into rows or dicts and write rows, as Python's `csv` |
-| [dict](ext/dict/README.md) | Dicts: text keys mapped to values, in insertion order |
 | [env](ext/env/README.md) | Environment variables |
 | [fnmatch](ext/fnmatch/README.md) | Shell-style name patterns, with fnmatch(3) |
 | [fs](ext/fs/README.md) | Path tests, sizes, times, links, recursive listing, temporary paths, `fs.mkdir`, `fs.copy`, `fs.move`, `fs.write-atomic`, `fs.remove`, `fs.remove-tree`, and reading a file line by line |
@@ -481,7 +480,6 @@ The table summarizes each module; its README lists the commands.
 | [int](ext/int/README.md) | Exact 64-bit integers and hex |
 | [io](ext/io/README.md) | Read a line of stdin; write to stdout or stderr before a line ends |
 | [json](ext/json/README.md) | Read JSON by path and build it, keeping it as text; convert it to and from dicts and lists |
-| [lists](ext/lists/README.md) | Enumerate, zip, chain, flatten, replace an item, sort and group by a key, batch, accumulate |
 | [num](ext/num/README.md) | `num.seq`, modulo, rounding, powers |
 | [os](ext/os/README.md) | The system's name, the host name, the working directory, and cmdr's pid |
 | [proc](ext/proc/README.md) | Test and signal processes, such as those `spawn` starts |
@@ -496,7 +494,7 @@ After `import NAME`, `help NAME.DEF` shows a command's usage and docstring.
 
 ### Commands
 
-These are the primitives, in [src/primitives.c](src/primitives.c). The prelude defines more, such as `first`, `sum`, `words`, and `path-join`; `help` lists every command.
+These are the primitives, in [src/primitives.c](src/primitives.c), [src/list.c](src/list.c), and [src/dict.c](src/dict.c). The prelude defines more, such as `first`, `sum`, `words`, and `path-join`; `help` lists every command.
 
 | Commands | Behavior |
 | --- | --- |
@@ -511,7 +509,9 @@ These are the primitives, in [src/primitives.c](src/primitives.c). The prelude d
 | `list [VALUE ...]`, `lines VALUE` | Build a list; split text into lines |
 | `push VALUE [ITEM ...]` | Append items to a list |
 | `join VALUE SEPARATOR` | Join text items |
-| `sort`, `sort-n`, `uniq`, `count` VALUE | Byte-order or numeric sort, adjacent dedup, item count |
+| `sort`, `sort-n`, `uniq`, `count` VALUE | Byte-order or numeric sort, adjacent dedup, count of items or of a dict's entries |
+| [`list.enumerate`, `list.zip`, `list.chain`, `list.flatten`, `list.set-at`, `list.index-of`, `list.sort-by`, `list.sort-n-by`, `list.group-by`, `list.batched`, `list.accumulate`](docs/list.md) | Operations on lists that need a position, a key, or a second list |
+| [`dict`, `dict.from-items`, `dict.get`, `dict.has`, `dict.set`, `dict.unset`, `dict.merge`, `dict.keys`, `dict.values`, `dict.items`, `dict.map`](docs/dict.md) | Make, read, and change dicts, whose text keys keep insertion order |
 | `head`, `tail` VALUE N; `filter VALUE TEXT` | Select items |
 | `nth VALUE N` | Item N, counting from 1, or from the end if N is negative; 0 or out of range mismatches |
 | `map VALUE COMMAND [ARG ...]` | Call a command per item; a literal COMMAND is checked with the line, except inside a block, where it is looked up when `map` runs |

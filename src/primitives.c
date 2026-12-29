@@ -1379,7 +1379,13 @@ COMMAND(uniq_command) { return collection(UNIQ, argc, argv, result, error); }
 COMMAND(head_command) { return collection(HEAD, argc, argv, result, error); }
 COMMAND(tail_command) { return collection(TAIL, argc, argv, result, error); }
 COMMAND(filter_command) { return collection(FILTER, argc, argv, result, error); }
-COMMAND(count_command) { return collection(COUNT, argc, argv, result, error); }
+COMMAND(count_command)
+{
+    if (argc != 1) return cmdr_error(error, "usage: count VALUE");
+    if (argv[0].kind != CMDR_DICT) return collection(COUNT, argc, argv, result, error);
+    size_result(cmdr_count(&argv[0]), result);
+    return 0;
+}
 
 COMMAND(map_command)
 {
@@ -1993,7 +1999,7 @@ static const cmdr_command pure[] = {
     VALUE("head", "head LIST_OR_LINES N", 2, 2, "Keep the first N items", head_command),
     VALUE("tail", "tail LIST_OR_LINES N", 2, 2, "Keep the last N items", tail_command),
     VALUE("filter", "filter LIST_OR_LINES TEXT", 2, 2, "Keep text items containing TEXT", filter_command),
-    VALUE("count", "count LIST_OR_LINES", 1, 1, "Count items", count_command),
+    VALUE("count", "count VALUE", 1, 1, "Count a list's items, text's lines, or a dict's entries", count_command),
     VALUE("map", "map LIST_OR_LINES COMMAND [ARG ...]", 2, CMDR_ANY, "Apply a command to each item; COMMAND is looked up when map runs", map_command),
     BODY("each", "each LIST_OR_LINES BLOCK [ARG ...]", 2, CMDR_ANY, 1, 1, "Call a block per item", each_command),
     BODY("keep", "keep LIST_OR_LINES BLOCK [ARG ...]", 2, CMDR_ANY, 1, 1, "Keep items whose block succeeds", keep_command),
@@ -2030,6 +2036,6 @@ static const cmdr_command effects[] = {
     VALUE("spawn", "spawn OPTIONS PROGRAM [ARG ...]", 2, CMDR_ANY, "Start a program in its own session; return its pid without waiting. OPTIONS is a list, $(list) for none, of dir, env, out, and err", spawn_command),
 };
 
-static const cmdr effect_table = {effects, sizeof(effects) / sizeof(effects[0]), NULL};
-const cmdr cmdr_pure = {pure, sizeof(pure) / sizeof(pure[0]), NULL};
+static const cmdr effect_table = {effects, sizeof(effects) / sizeof(effects[0]), &cmdr_list_commands};
+const cmdr cmdr_pure = {pure, sizeof(pure) / sizeof(pure[0]), &cmdr_list_commands};
 const cmdr cmdr_primitives = {pure, sizeof(pure) / sizeof(pure[0]), &effect_table};

@@ -344,6 +344,11 @@ void cmdr_session_add_source(cmdr_session *session, const char *name, const char
 int cmdr_session_prelude(cmdr_session *session, char **error);
 
 #ifdef CMDR_INTERNAL
+/* The list.* and dict commands, which end cmdr_primitives and cmdr_pure. */
+#ifdef __GNUC__
+__attribute__((visibility("hidden")))
+#endif
+extern const cmdr cmdr_list_commands, cmdr_dict_commands;
 /* Give value its own items, before changing them in place. */
 #ifdef __GNUC__
 __attribute__((visibility("hidden")))

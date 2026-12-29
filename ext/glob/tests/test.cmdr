@@ -13,4 +13,9 @@ glob.glob 'tree/*/' | join , | equals tree/sub/
 glob.glob tree/sub | join , | equals tree/sub
 glob.glob 'tree/*.zip' | count | equals 0
 glob.glob '' | count | equals 0
+glob.glob 'tree/**/*.c' | join , | equals tree/a.c,tree/b.c,tree/sub/d.c
+glob.glob '**/d.c' | join , | equals tree/sub/d.c
+glob.glob 'tree/**/' | join , | equals tree/,tree/sub/
+glob.glob 'tree/sub/**' | join , | equals tree/sub/,tree/sub/d.c,tree/sub/e.h
+glob.glob 'tree/**.c' | join , | equals tree/a.c,tree/b.c
 glob.glob 'tree/\*.c' | count | equals 0

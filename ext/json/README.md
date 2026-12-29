@@ -15,7 +15,7 @@ Read and build JSON kept as text. A path is the arguments after the JSON: each s
 | `json.array [JSON ...]` | An array of the arguments. A list argument adds its items. |
 | `json.object [KEY JSON ...]` | An object. Each KEY is text; each value must be JSON. |
 | `json.strings [KEY TEXT ...]` | An object whose values are strings. |
-| `json.to-dict JSON [SEG ...]` | The object at the path as a [dict](../dict/README.md) whose values are JSON. |
+| `json.to-dict JSON [SEG ...]` | The object at the path as a [dict](../../docs/dict.md) whose values are JSON. |
 | `json.load JSON [SEG ...]` | The value at the path as cmdr values at every level: objects become dicts, arrays lists, and the rest text. |
 | `json.from-dict DICT` | An object of DICT, whose values must be JSON. |
 | `json.set JSON SEG [SEG ...] VALUE` | JSON with VALUE, itself JSON, at the path. The last key may be new. |

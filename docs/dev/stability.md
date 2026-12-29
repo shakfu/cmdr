@@ -14,11 +14,11 @@ Decision record, 2026-11-02. The contract these decisions produce is [docs/stabi
 
 ## Decisions before 1.0
 
-1. **Value model.** Decided 2026-11-02: text-first, with dicts as a separate kind (`ext/dict`). [rich-types.md](rich-types.md)'s numbers, bools, and null are rejected: they change unquoted `3`, `true`, and `null` and the result of `sort`, so they would be a 2.0.
+1. **Value model.** Decided 2026-11-02: text-first, with dicts as a separate kind ([dict.md](../dict.md)). [rich-types.md](rich-types.md)'s numbers, bools, and null are rejected: they change unquoted `3`, `true`, and `null` and the result of `sort`, so they would be a 2.0.
 
 2. **C ABI.** Decided 2026-11-02: the C API is stable, and `cmdr_value` is opaque with a fixed size of 6 pointers. Pointer handles were the alternative: they free the size too, but change every callback's signature and allocate per result.
 
-3. **Stable modules.** Decided 2026-11-02: every module in `ext/` is versioned, and `examples/` is unstable. `dict` and the `json` dict commands are days old; listing them still lets them change, with a Breaking entry and a deprecation period. On 2026-11-03, `base64`, `csv`, `glob`, `hashlib`, and `io` joined the 15, along with `fs.each-line` and `fs.fold-lines`. They are versioned on the same terms. `glob.glob` reserves `**` as an error, and the `fs` line commands read stdin for `-`, so neither meaning changes in 1.x.
+3. **Stable modules.** Decided 2026-11-02: every module in `ext/` is versioned, and `examples/` is unstable. `dict` and the `json` dict commands are days old; listing them still lets them change, with a Breaking entry and a deprecation period. On 2026-11-03, `base64`, `csv`, `glob`, `hashlib`, and `io` joined the 15, along with `fs.each-line` and `fs.fold-lines`. They are versioned on the same terms. The `fs` line commands read stdin for `-`, and that does not change in 1.x. `glob.glob` reserved `**` as an error until 2026-12-29; it is now recursive. On 2026-12-29, `dict` and `lists` became the built-in `dict.*` and `list.*` commands, so the commands of a built-in kind need no import. They are now covered as primitives. `str` stays a module: `split`, `join`, and other common text commands are already built in.
 
 4. **Call depth.** Decided 2026-11-02: the depth limits are incidental, not a termination guarantee, so recursion stays possible in 1.x. See [similarities.md](similarities.md).
 

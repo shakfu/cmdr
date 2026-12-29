@@ -1,4 +1,4 @@
-/* List operations that need an index or a second list, as Python's
+/* The list.* commands: operations that need an index or a second list, as Python's
  * itertools and list methods give them. Results are always lists. */
 #include "cmdr.h"
 
@@ -71,11 +71,11 @@ static int call(const char *name, size_t i, size_t argc, const cmdr_value *argv,
 
 COMMAND(enumerate_command)
 {
-    if (argc < 1 || argc > 2) return cmdr_error(error, "usage: lists.enumerate LIST_OR_LINES [START]");
+    if (argc < 1 || argc > 2) return cmdr_error(error, "usage: list.enumerate LIST_OR_LINES [START]");
     size_t start = 1;
     if (argc == 2 && cmdr_natural(&argv[1], &start, error)) return 1;
     cmdr_value xs;
-    if (items("lists.enumerate", &argv[0], &xs, error)) return 1;
+    if (items("list.enumerate", &argv[0], &xs, error)) return 1;
     *result = cmdr_list();
     for (size_t i = 0; i < cmdr_count(&xs); ++i) {
         cmdr_value pair = cmdr_list();
@@ -90,12 +90,12 @@ COMMAND(enumerate_command)
 /* As Python's zip: as long as the shortest. */
 COMMAND(zip_command)
 {
-    if (!argc) return cmdr_error(error, "usage: lists.zip LIST_OR_LINES [LIST_OR_LINES ...]");
+    if (!argc) return cmdr_error(error, "usage: list.zip LIST_OR_LINES [LIST_OR_LINES ...]");
     cmdr_value *lists = cmdr_realloc(NULL, argc, sizeof(*lists));
     size_t n = (size_t)-1, got = 0;
     int status = 0;
     for (; got < argc && !status; ++got) {
-        status = items("lists.zip", &argv[got], &lists[got], error);
+        status = items("list.zip", &argv[got], &lists[got], error);
         if (!status && cmdr_count(&lists[got]) < n) n = cmdr_count(&lists[got]);
     }
     if (status) --got;
@@ -116,7 +116,7 @@ COMMAND(chain_command)
     *result = cmdr_list();
     for (size_t i = 0; i < argc; ++i) {
         cmdr_value xs;
-        if (items("lists.chain", &argv[i], &xs, error)) { cmdr_free(result); return 1; }
+        if (items("list.chain", &argv[i], &xs, error)) { cmdr_free(result); return 1; }
         for (size_t j = 0; j < cmdr_count(&xs); ++j) cmdr_push(result, cmdr_take(&xs, j));
         cmdr_free(&xs);
     }
@@ -126,9 +126,9 @@ COMMAND(chain_command)
 /* One level: a list item adds its items, a text item itself, as concat does. */
 COMMAND(flatten_command)
 {
-    if (argc != 1) return cmdr_error(error, "usage: lists.flatten LIST_OR_LINES");
+    if (argc != 1) return cmdr_error(error, "usage: list.flatten LIST_OR_LINES");
     cmdr_value xs;
-    if (items("lists.flatten", &argv[0], &xs, error)) return 1;
+    if (items("list.flatten", &argv[0], &xs, error)) return 1;
     *result = cmdr_list();
     for (size_t i = 0; i < cmdr_count(&xs); ++i) {
         cmdr_value x = cmdr_take(&xs, i);
@@ -146,14 +146,14 @@ COMMAND(flatten_command)
 /* Item I, counting from 1, replaced by VALUE. */
 COMMAND(set_at_command)
 {
-    if (argc != 3) return cmdr_error(error, "usage: lists.set-at LIST_OR_LINES I VALUE");
+    if (argc != 3) return cmdr_error(error, "usage: list.set-at LIST_OR_LINES I VALUE");
     size_t i;
     if (cmdr_natural(&argv[1], &i, error)) return 1;
     cmdr_value xs, value;
-    if (items("lists.set-at", &argv[0], &xs, error)) return 1;
+    if (items("list.set-at", &argv[0], &xs, error)) return 1;
     size_t n = cmdr_count(&xs);
     if (!i || i > n) { /* An error, not a mismatch: or must not hide a bad write. */
-        cmdr_error(error, "lists.set-at: index %zu out of range for %zu items", i, n);
+        cmdr_error(error, "list.set-at: index %zu out of range for %zu items", i, n);
         cmdr_free(&xs);
         return 1;
     }
@@ -172,9 +172,9 @@ COMMAND(set_at_command)
 /* The position, from 1, of the first item equal to VALUE. */
 COMMAND(index_of_command)
 {
-    if (argc != 2 || cmdr_kind_of(&argv[1]) != CMDR_TEXT) return cmdr_error(error, "usage: lists.index-of LIST_OR_LINES TEXT");
+    if (argc != 2 || cmdr_kind_of(&argv[1]) != CMDR_TEXT) return cmdr_error(error, "usage: list.index-of LIST_OR_LINES TEXT");
     cmdr_value xs;
-    if (items("lists.index-of", &argv[0], &xs, error)) return 1;
+    if (items("list.index-of", &argv[0], &xs, error)) return 1;
     size_t i = 0;
     size_t n = cmdr_count(&xs);
     const char *text = cmdr_text_of(&argv[1]);
@@ -186,7 +186,7 @@ COMMAND(index_of_command)
     cmdr_free(&xs);
     if (found) { *result = number(i + 1); return 0; }
     char *d = cmdr_describe(&argv[1]);
-    cmdr_error(error, "lists.index-of: %s is not an item", d);
+    cmdr_error(error, "list.index-of: %s is not an item", d);
     free(d);
     return CMDR_MISMATCH;
 }
@@ -262,16 +262,16 @@ static int sort_by(const char *name, int numeric, size_t argc, const cmdr_value 
     free(ks);
     return 0;
 }
-COMMAND(sort_by_command) { return sort_by("lists.sort-by", 0, argc, argv, result, error); }
-COMMAND(sort_n_by_command) { return sort_by("lists.sort-n-by", 1, argc, argv, result, error); }
+COMMAND(sort_by_command) { return sort_by("list.sort-by", 0, argc, argv, result, error); }
+COMMAND(sort_n_by_command) { return sort_by("list.sort-n-by", 1, argc, argv, result, error); }
 
 /* As itertools.groupby: runs of adjacent items with equal keys, each as KEY
  * and a list of its items. */
 COMMAND(group_by_command)
 {
-    if (argc < 2) return cmdr_error(error, "usage: lists.group-by LIST_OR_LINES BLOCK [ARG ...]");
+    if (argc < 2) return cmdr_error(error, "usage: list.group-by LIST_OR_LINES BLOCK [ARG ...]");
     size_t n;
-    keyed *ks = keys("lists.group-by", 0, argc, argv, &n, error);
+    keyed *ks = keys("list.group-by", 0, argc, argv, &n, error);
     if (!ks) return 1;
     /* A run's items collect in members until its key changes. */
     *result = cmdr_list();
@@ -294,12 +294,12 @@ COMMAND(group_by_command)
 /* As itertools.batched: lists of N items, the last perhaps shorter. */
 COMMAND(batched_command)
 {
-    if (argc != 2) return cmdr_error(error, "usage: lists.batched LIST_OR_LINES N");
+    if (argc != 2) return cmdr_error(error, "usage: list.batched LIST_OR_LINES N");
     size_t size;
     if (cmdr_natural(&argv[1], &size, error)) return 1;
-    if (!size) return cmdr_error(error, "lists.batched: N must be at least 1");
+    if (!size) return cmdr_error(error, "list.batched: N must be at least 1");
     cmdr_value xs;
-    if (items("lists.batched", &argv[0], &xs, error)) return 1;
+    if (items("list.batched", &argv[0], &xs, error)) return 1;
     *result = cmdr_list();
     size_t n = cmdr_count(&xs);
     cmdr_value batch = cmdr_list();
@@ -318,16 +318,16 @@ COMMAND(batched_command)
  * returns only the last. */
 COMMAND(accumulate_command)
 {
-    if (argc < 2) return cmdr_error(error, "usage: lists.accumulate LIST_OR_LINES BLOCK [ARG ...]");
+    if (argc < 2) return cmdr_error(error, "usage: list.accumulate LIST_OR_LINES BLOCK [ARG ...]");
     cmdr_value xs;
-    if (check_block("lists.accumulate", argc, argv, 1, 2, error) || items("lists.accumulate", &argv[0], &xs, error))
+    if (check_block("list.accumulate", argc, argv, 1, 2, error) || items("list.accumulate", &argv[0], &xs, error))
         return 1;
     *result = cmdr_list();
     int status = 0;
     for (size_t i = 0; i < cmdr_count(&xs) && !status; ++i) {
         if (!i) { cmdr_push(result, copy(cmdr_item(&xs, 0))); continue; }
         cmdr_value args[2] = {*cmdr_item(result, cmdr_count(result) - 1), *cmdr_item(&xs, i)}, next;
-        if (!(status = call("lists.accumulate", i, argc, argv, 1, args, 2, &next, error))) cmdr_push(result, next);
+        if (!(status = call("list.accumulate", i, argc, argv, 1, args, 2, &next, error))) cmdr_push(result, next);
     }
     cmdr_free(&xs);
     if (status) cmdr_free(result);
@@ -335,28 +335,28 @@ COMMAND(accumulate_command)
 }
 
 static const cmdr_command commands[] = {
-    {.name = "enumerate", .usage = "enumerate LIST_OR_LINES [START]", .args = CMDR_ARGS(1, 2),
+    {.name = "list.enumerate", .usage = "list.enumerate LIST_OR_LINES [START]", .args = CMDR_ARGS(1, 2),
      .docstring = "List each item as a pair: its position, from START or 1, then the item", .run = enumerate_command},
-    {.name = "zip", .usage = "zip LIST_OR_LINES [LIST_OR_LINES ...]", .args = CMDR_ARGS(1, CMDR_ANY),
+    {.name = "list.zip", .usage = "list.zip LIST_OR_LINES [LIST_OR_LINES ...]", .args = CMDR_ARGS(1, CMDR_ANY),
      .docstring = "List the Nth items of each list together, as long as the shortest", .run = zip_command},
-    {.name = "chain", .usage = "chain [LIST_OR_LINES ...]", .args = CMDR_ARGS(0, CMDR_ANY),
+    {.name = "list.chain", .usage = "list.chain [LIST_OR_LINES ...]", .args = CMDR_ARGS(0, CMDR_ANY),
      .docstring = "List the items of each argument, in turn", .run = chain_command},
-    {.name = "flatten", .usage = "flatten LIST_OR_LINES", .args = CMDR_ARGS(1, 1),
+    {.name = "list.flatten", .usage = "list.flatten LIST_OR_LINES", .args = CMDR_ARGS(1, 1),
      .docstring = "List the items of each list item, and each text item itself", .run = flatten_command},
-    {.name = "set-at", .usage = "set-at LIST_OR_LINES I VALUE", .args = CMDR_ARGS(3, 3),
+    {.name = "list.set-at", .usage = "list.set-at LIST_OR_LINES I VALUE", .args = CMDR_ARGS(3, 3),
      .docstring = "Return the list with item I, counting from 1, replaced by VALUE", .run = set_at_command},
-    {.name = "index-of", .usage = "index-of LIST_OR_LINES TEXT", .args = CMDR_ARGS(2, 2),
+    {.name = "list.index-of", .usage = "list.index-of LIST_OR_LINES TEXT", .args = CMDR_ARGS(2, 2),
      .docstring = "Return the position, from 1, of the first item equal to TEXT", .run = index_of_command},
-    {.name = "sort-by", .usage = "sort-by LIST_OR_LINES BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 1),
+    {.name = "list.sort-by", .usage = "list.sort-by LIST_OR_LINES BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 1),
      .docstring = "Sort items by the text the block returns for each, keeping ties in order", .run = sort_by_command},
-    {.name = "sort-n-by", .usage = "sort-n-by LIST_OR_LINES BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 1),
+    {.name = "list.sort-n-by", .usage = "list.sort-n-by LIST_OR_LINES BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 1),
      .docstring = "Sort items by the number the block returns for each, keeping ties in order", .run = sort_n_by_command},
-    {.name = "group-by", .usage = "group-by LIST_OR_LINES BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 1),
+    {.name = "list.group-by", .usage = "list.group-by LIST_OR_LINES BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 1),
      .docstring = "List runs of adjacent items with equal keys, each as KEY and its items", .run = group_by_command},
-    {.name = "batched", .usage = "batched LIST_OR_LINES N", .args = CMDR_ARGS(2, 2),
+    {.name = "list.batched", .usage = "list.batched LIST_OR_LINES N", .args = CMDR_ARGS(2, 2),
      .docstring = "Split items into lists of N, the last perhaps shorter", .run = batched_command},
-    {.name = "accumulate", .usage = "accumulate LIST_OR_LINES BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 2),
+    {.name = "list.accumulate", .usage = "list.accumulate LIST_OR_LINES BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 2),
      .docstring = "List the first item, then each result of the block on the last result and the next item",
      .run = accumulate_command},
 };
-const cmdr cmdr_ext_lists = {commands, sizeof(commands) / sizeof(commands[0]), NULL};
+const cmdr cmdr_list_commands = {commands, sizeof(commands) / sizeof(commands[0]), &cmdr_dict_commands};

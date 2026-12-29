@@ -694,14 +694,14 @@ class Commands(unittest.TestCase):
                 ('map with { (a b) concat $a $b }', f'with: {two}'),
                 ('concat $(list a | each { (a b) concat $a $b })', f'each: {two}'),
                 ('every { (a b) concat $a $b }', f'every: {two}'),
-                ('lists.sort-by { (a b) concat $a $b }', f'lists.sort-by: {two}'),
-                ('lists.accumulate { (a) $a }', f'lists.accumulate: {one}'),
+                ('list.sort-by { (a b) concat $a $b }', f'list.sort-by: {two}'),
+                ('list.accumulate { (a) $a }', f'list.accumulate: {one}'),
                 ('dict.map { (a) $a }', f'dict.map: {one}'),
                 ('fs.each-line { (a b) concat $a $b }', f'fs.each-line: {two}'),
                 ('fs.fold-lines 0 { (a) $a }', f'fs.fold-lines: {one}'),
             ]:
                 with self.subTest(tail=tail):
-                    self.run_line('import fs\nimport dict\nimport lists\nfrom lists import sort-by as every\n'
+                    self.run_line('import fs\nfrom fs import each-line as every\n'
                                   f'text x | write {quote(path)} | {tail}', error=error)
                     self.assertFalse(path.exists())
         # A block that arrives as a value is checked when the command runs.
@@ -780,7 +780,7 @@ class Commands(unittest.TestCase):
                       'a,b,c\na,b,d\na,b\n')
         self.run_line('list c a b | as x\nsort $x | join ,\n$x | join ,\nkeep $x { not { equals a } } | join ,\n$x | join ,',
                       'a,b,c\nc,a,b\nc,b\nc,a,b\n')
-        self.run_line('import lists\nlist a b | as x\nlists.set-at $x 1 z | join ,\nlists.zip $x $x | count\n$x | join ,',
+        self.run_line('list a b | as x\nlist.set-at $x 1 z | join ,\nlist.zip $x $x | count\n$x | join ,',
                       'z,b\n2\na,b\n')
         self.run_line('list a | fold b { (acc _) list $acc $acc } | as y\nlist $y $y | push c | count\n$y | count', '3\n2\n')
         # Quadratic copying took minutes for this.
@@ -811,17 +811,17 @@ class Commands(unittest.TestCase):
                           ' | each { trim } | join ,', '0,,e\n')
             self.assertEqual(copy.read_bytes(), source.read_bytes())
             self.run_line('list stdin-file /no/such | run-with cat', error='run-with: /no/such: No such file')
-        result = subprocess.run([str(BINARY), '-c', 'import dict\ndict.of FOO new BAR "a b=c" | as e\n'
+        result = subprocess.run([str(BINARY), '-c', 'dict FOO new BAR "a b=c" | as e\n'
                                  "list env $e | run-with sh -c 'echo $FOO,$BAR,$KEEP' | nth 2\n"
                                  "list $(list $(list env $e) sh -c 'echo $FOO') | run-all 1 | first | nth 2\n"
                                  "run sh -c 'echo $FOO'"], capture_output=True, text=True, timeout=20,
                                 env={**os.environ, 'FOO': 'old', 'KEEP': 'kept'})
         self.assertEqual(result.stdout, 'new,a b=c,kept\nnew\nold\n', result.stderr)
-        for options, error in [('env x', 'env must be a dict'), ('env $(dict.of A=B c)', "env: invalid name 'A=B'"),
-                               ('env $(dict.of A $(list))', 'env: A is not text'), ('capture 0', 'capture 0 needs out'),
+        for options, error in [('env x', 'env must be a dict'), ('env $(dict A=B c)', "env: invalid name 'A=B'"),
+                               ('env $(dict A $(list))', 'env: A is not text'), ('capture 0', 'capture 0 needs out'),
                                ('stdin a stdin-file b', 'exclude each other'), ('capture 2 out f', 'capture must be 0 or 1')]:
             with self.subTest(options=options):
-                self.run_line(f'import dict\nlist {options} | run-with true', error=error)
+                self.run_line(f'list {options} | run-with true', error=error)
 
     def test_trace(self):
         result = self.run_input('', '--trace', '-c', 'list a b | keep { equals b } | first | upper')
@@ -1312,7 +1312,7 @@ class Commands(unittest.TestCase):
         # Output comes before the line's result, on the stream each command names.
         result = run('list a b | each { (s) io.etee $s | io.tee } | count\nio.print c\nio.eprint d')
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, 'a\nb\n2\nc\n', 'a\nb\nd\n'))
-        result = run('import dict\ndict.of a "x\ty" | io.print')
+        result = run('dict a "x\ty" | io.print')
         self.assertEqual((result.returncode, result.stdout), (1, ''))
         self.assertIn('io.print: cannot print dict', result.stderr)
         # SIGINT ends a read that blocks on an open pipe. The prompt shows the
@@ -2300,6 +2300,33 @@ class Commands(unittest.TestCase):
             result = subprocess.run([str(BINARY)], input='import fs\nfs.exists /\n',
                                     capture_output=True, text=True, timeout=20, env=env)
             self.assertEqual(result.stdout, '/\n', result.stderr)
+
+    def test_glob_matches_python(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ['a.c', '.h.c', 's/b.c', 's/t/c.c', 's/t/.u/d.c', '.g/e.c', 'od[d]*/f.c', 'od[d]*/s/g.c', 'sp ace/s/h.c']:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).touch()
+            (root / 'empty').mkdir()
+            patterns = ['**', '**/', '**/*', '**/*.c', '**/*/', '**/s/*.c', '**/s/**', '**/s/**/*.c', 's/**', 's/**/', 's/**/c.c',
+                        './**/*.c', '*/**/*.c', '**/**/*.c', '**/**/', '**//b.c', '**/t/../b.c',
+                        '**.c', 's**/*.c', '**/.*', '.*', '.*/*.c', '**/.*/*.c', '.g/**', 'a.c/**', 'nosuch/**', '../*/a.c',
+                        f'{directory}/**/*.c', 'od[[]d]*/**/*.c', '**/[abc].c', '***/b.c']
+            def cmdr(pattern):
+                result = subprocess.run([str(BINARY), '-c', f"import glob\nimport json\nglob.glob '{pattern}' | each {{ json.str }}"],
+                                        cwd=root, capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return [json.loads(line) for line in result.stdout.splitlines() if line]
+            for pattern in patterns:
+                with self.subTest(pattern=pattern):
+                    code = 'import glob, json, sys; print(json.dumps(sorted(set(glob.glob(sys.argv[1], recursive=True)))))'
+                    want = subprocess.run([sys.executable, '-c', code, pattern], cwd=root, capture_output=True, text=True)
+                    self.assertEqual(cmdr(pattern), json.loads(want.stdout))
+            self.assertEqual(cmdr('**/**'), cmdr('**'))  # Python lists each directory twice, as s and s/.
+            # Unlike Python, ** lists a link to a directory and does not follow it.
+            (root / 's' / 'up').symlink_to('..')
+            self.assertEqual(cmdr('s/**'), ['s/', 's/b.c', 's/t', 's/t/c.c', 's/up'])
+            self.assertEqual(cmdr('s/up/s/**/*.c'), ['s/up/s/b.c', 's/up/s/t/c.c'])
 
     def test_import(self):
         with tempfile.TemporaryDirectory() as directory:

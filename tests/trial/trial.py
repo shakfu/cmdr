@@ -24,7 +24,7 @@ from pathlib import Path
 from tasks import TASKS
 
 ROOT = Path(__file__).resolve().parents[2]
-MODULES = "csv dict fs hashlib json lists num re str time".split()
+MODULES = "csv fs hashlib json num re str time".split()
 SECONDS = 10  # Per pipeline; a script's whole run gets three times this.
 
 

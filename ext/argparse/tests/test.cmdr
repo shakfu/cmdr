@@ -1,11 +1,10 @@
 # Each line must succeed; cmdr stops at the first that fails.
 
 import argparse
-import dict
 
 list '-v --verbose' '-j --jobs N=1' '--out PATH' target '[files...]' | as spec
 def parse { (args) argparse.parse $args $spec }
-def problem { (args) try { () parse $args | dict.count } { (e) $e } }
+def problem { (args) try { () parse $args | count } { (e) $e } }
 
 list -v --jobs 4 app a b | parse | as got
 dict.get $got verbose | equals 1
@@ -16,7 +15,7 @@ or { () dict.get $got out } absent | equals absent
 list app | parse | as least
 dict.get $least jobs | equals 1
 dict.get $least files | empty
-$least | not { dict.has verbose } | dict.count | equals 3
+$least | not { dict.has verbose } | count | equals 3
 list -j 2 --jobs=3 --out= app | parse | dict.get jobs | equals 3
 list --out= app | parse | dict.get out | equals ''
 list -5 - | parse | dict.get target | equals -5
@@ -29,8 +28,8 @@ list app --out | problem | contains '--out needs PATH'
 list app --out -v | problem | contains '--out needs PATH'
 list app --verbose=1 | problem | contains '--verbose takes no value'
 argparse.parse $(list a) $(list '[one]') | dict.get one | equals a
-try { () argparse.parse $(list a b) $(list '[one]') | dict.count } { (e) $e } | contains 'unexpected argument b'
-try { () argparse.parse $(list) $(list one...) | dict.count } { (e) $e } | contains 'missing one'
+try { () argparse.parse $(list a b) $(list '[one]') | count } { (e) $e } | contains 'unexpected argument b'
+try { () argparse.parse $(list) $(list one...) | count } { (e) $e } | contains 'missing one'
 # A malformed SPEC is an error whatever ARGS holds.
 def refused { (spec) try { () argparse.usage $spec } refused | equals refused }
 list $(list '[a]' b) $(list a... b) $(list a a) $(list '-j --jobs' '-j --other') $(list -ab) $(list '-j 4') $(list '') $(list --) | each { refused } | count | equals 8
