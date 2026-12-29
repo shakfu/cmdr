@@ -1588,6 +1588,43 @@ class Commands(unittest.TestCase):
         for line in ['try { () read } none', 'each { take }', 'text a | read x y']:
             with self.subTest(line=line):
                 self.assertNotIn(hint, self.run_input(line + '\n').stderr)
+        # if without a block for a branch or COND shows the whole form, which runs.
+        form = 'if VALUE { equals 0 } { (_) text yes } else { (_) text no }'
+        for line, got in [('if 0 { equals 0 } yes else no', 'THEN, got yes'),
+                          ('if 0 equals 0 yes else no', 'COND, got equals'),
+                          ('if 0 { equals 0 }', 'THEN, got nothing'),
+                          ('if 0 { equals 0 } { (_) text a } else $(list b)', 'else, got [b]')]:
+            with self.subTest(line=line):
+                self.run_line(line, error=f'if: expected a block for {got}; write {form}')
+        self.run_line(form.replace('VALUE', '0'), 'yes\n')
+        self.run_line(form.replace('VALUE', '1'), 'no\n')
+        # An unknown MODULE.NAME says to import a module that exists and is not imported.
+        hint = '; write import fs on an earlier line'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'mine.cmdr').write_text(f'append ran {quote(root / "log")}\n')
+            (root / 'nested.cmdr').write_text('fs.exists /\n')
+            env = {**os.environ, 'CMDR_PATH': directory}
+            for source, expected in [('fs.exists /', 'unknown command: fs.exists' + hint),
+                                     ('list / | map fs.exists', 'unknown command: fs.exists' + hint),
+                                     ('text a | with { (x) fs.exists $x }', 'unknown command: fs.exists' + hint),
+                                     ('help fs.exists', 'help: unknown command: fs.exists' + hint),
+                                     ('mine.x', 'unknown command: mine.x; write import mine on an earlier line'),
+                                     ('import nested', 'unknown command: fs.exists' + hint),
+                                     ('import fs\nfs.nope', 'unknown command: fs.nope'),
+                                     ('nosuch.x', 'unknown command: nosuch.x'),
+                                     ('../x.y', 'unknown command: ../x.y')]:
+                for options in [[], ['--check'], ['--limit-time', '10']]:
+                    if '--check' in options and source.startswith('help'):
+                        continue  # Not run, so not looked up.
+                    with self.subTest(source=source, options=options):
+                        script = root / 'main.cmdr'
+                        script.write_text(source + '\n')
+                        result = subprocess.run([str(BINARY), *options, str(script)], env=env,
+                                                capture_output=True, text=True, timeout=20)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertTrue(result.stderr.endswith(expected + '\n'), result.stderr)
+            self.assertFalse((root / 'log').exists())  # Suggesting a module does not run it.
         # help teaches the forms these errors name.
         overview = self.run_input('help\n').stdout
         for form in ['$(count $xs)', '{ () read f }', 'Put | between all stages']:
@@ -1837,7 +1874,8 @@ class Commands(unittest.TestCase):
         # Every script formats in both layouts, which convert to each other.
         # Highlight fixtures need not be valid programs.
         scripts = sorted(p for p in ROOT.glob('**/*.cmdr')
-                         if not {'build', 'thirdparty', 'highlight'} & set(p.relative_to(ROOT).parts))
+                         if not {'thirdparty', 'highlight'} & set(p.relative_to(ROOT).parts)
+                         and not p.relative_to(ROOT).parts[0].startswith('build'))  # Tests write there.
         self.assertGreater(len(scripts), 20)
         for path in scripts:
             with self.subTest(script=str(path.relative_to(ROOT))):

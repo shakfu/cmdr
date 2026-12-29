@@ -8,21 +8,22 @@
 
   - A deprecation warning, printed once per session to stderr.
 
-- [ ] **Follow up the model trial.** `tests/trial/trial.py` measures how well a model writes cmdr from its documentation, over 20 tasks, the first set. Its calls are paid. Right first time, then within four tries:
+- [ ] **Follow up the model trial.** `tests/trial/trial.py` measures how well a model writes cmdr from its documentation, over 20 tasks, the first set, unless a row says otherwise. Its calls are paid. Right first time, then within four tries:
 
   | Model | Documentation | Runs | First | In the end |
   |-|-|-|-|-|
   | Sonnet 5.6 | README | 20 | 19 | 20 |
   | Haiku 5.5 | `help`, before its syntax summary | 60 | 22 | 44 |
   | Haiku 5.5 | `help`, with it and the error hints | 60 | 36 | 55 |
+  | Haiku 5.5 | the same, on the second set of 10 tasks | 30 | 19 | 28 |
 
-  - The last row also has a corrected `order-totals` task, worth 3 of its first-time runs.
+  - The third row also has a corrected `order-totals` task, worth 3 of its first-time runs.
 
-  - `tasks.py` has a second set of 10 tasks, `--set second`, that no model has seen and no help text was tuned on. Measure on it next.
+  - In the second set's 11 runs not right first time, the causes were `if` with text for a branch or COND (5, and both that never were right), `let` with no `|` before the next line (4), and a module command without its `import` (3). The `if` and `import` errors now name the fix, which is not measured yet.
 
-  - `if` with a value for COND, as `if $(lists.index-of $xs $x) ...`: the predicate fails the line before `if` runs.
+  - Measure on new tasks next, best taken from scripts in real use: help and errors are now tuned on both sets.
 
-  - Repeat it: `python3 tests/trial/trial.py --agent claude --model claude-haiku-5-5 --docs help --set second --repeat 3 --jobs 8 --budget 3 --out FILE`. Check the harness first with `--agent reference`.
+  - Repeat it: `python3 tests/trial/trial.py --agent claude --model claude-haiku-5-5 --docs help --repeat 3 --jobs 8 --budget 3 --out FILE`. Check the harness first with `--agent reference`.
 
   - A trial in which an agent explores files and runs `cmdr` itself is a later step.
 

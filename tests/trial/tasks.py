@@ -16,7 +16,7 @@ class Task:
     data: tuple      # Two dicts of file name to text.
     want: object     # files -> stdout, or (stdout, {file: text}, status); None is unchecked.
     solution: str
-    set: str = "first"  # Help and errors were tuned on the first set; the second is unseen.
+    set: str = "first"  # When it was added. Help and errors are tuned on both.
 
 
 def lines(*xs):

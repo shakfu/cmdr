@@ -74,6 +74,10 @@
 
 - `help` ends with a syntax summary, and two errors say how to fix the line. A line that fails and holds `(count $x)` suggests `$(count $x)`, and a block such as `{ read f }`, whose first command has one argument too many, suggests `{ () ... }`. In a trial, a model given only `help` never used `$(...)`, which `help` did not mention, and wrote `(...)` in 10 of its 11 failed runs.
 
+- `if` with no block for COND, THEN, or `else` says what it got and shows the whole form. Text is still not accepted as a branch: `$(...)` runs before `if` does, so both branches' commands would run.
+
+- An unknown `MODULE.NAME` says to import MODULE if a module of that name exists. It is found, not run, so NAME may still be wrong.
+
 - `run-with`, `run-all`, and `spawn` say that OPTIONS is a list, and what they got, where they printed only their usage. `help` says so too. Models passed a dict or `''`.
 
 - `cmdr --fmt` breaks a top-level pipeline as it breaks a block's: one stage per line, each `|` leading. It ended lines with `|` before, and kept stages on one line when breaking their blocks was enough. `--flat` is unchanged. Broken output no longer runs through piped stdin; use a file or `-c`.

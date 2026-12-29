@@ -850,15 +850,44 @@ const cmdr *cmdr_session_commands(const cmdr_session *session)
     return &session->head;
 }
 
+/* If *error is about an unknown command MODULE.NAME, and MODULE exists but is
+ * not imported, say to import it. The module is not run, so NAME is not checked. */
+static void suggest_import(const cmdr_session *session, char **error)
+{
+    static const char unknown[] = "unknown command: ";
+    const char *name = *error ? strstr(*error, unknown) : NULL;
+    if (!name || strstr(name, "; write import ")) return; /* A nested script's error has it. */
+    name += sizeof(unknown) - 1;
+    size_t n = strcspn(name, ".; \n");
+    if (!n || name[n] != '.') return;
+    for (const cmdr *layer = session->head.parent; layer; layer = layer->parent)
+        for (size_t i = 0; i < layer->count; ++i)
+            if (!strncmp(layer->commands[i].name, name, n + 1)) return; /* Imported; NAME is wrong. */
+    char *module = cmdr_strndup(name, n), *path = NULL, *ignored = NULL;
+    int found = 0;
+    for (size_t i = 0; i < session->nbuiltin_modules && !found; ++i)
+        found = !strcmp(session->builtin_modules[i].name, module);
+    if (!found && session->effects && module_name(module))
+        found = (path = find_module(session->head.parent, "import", module, &ignored)) != NULL;
+    if (found) {
+        char *inner = *error;
+        cmdr_error(error, "%s; write import %s on an earlier line", inner, module);
+        free(inner);
+    }
+    free(module);
+    free(path);
+    free(ignored);
+}
+
 int cmdr_session_eval(cmdr_session *session, const char *line, cmdr_value *result,
                       char **error)
 {
-    if (!(session->seconds > 0) && !session->bytes)
-        return cmdr_eval(session->head.parent, line, result, error);
+    int limited = session->seconds > 0 || session->bytes;
     cmdr_limits outer;
-    cmdr_begin_limits(session->seconds, session->bytes, &outer);
+    if (limited) cmdr_begin_limits(session->seconds, session->bytes, &outer);
     int status = cmdr_eval(session->head.parent, line, result, error);
-    cmdr_end_limits(session->seconds, session->bytes, &outer, status, error);
+    if (limited) cmdr_end_limits(session->seconds, session->bytes, &outer, status, error);
+    if (status) suggest_import(session, error);
     return status;
 }
 
@@ -996,6 +1025,7 @@ static int run_pipeline(cmdr_session *session, const char *pipeline, const char 
     char *inner;
     int status = session->checking ? cmdr_declare(session->head.parent, session, pipeline, &inner)
                                    : cmdr_session_eval(session, pipeline, &value, &inner);
+    if (status && session->checking) suggest_import(session, &inner);
     if (!status && session->out) status = cmdr_renderable(&value, &inner);
     if (!status && session->out && cmdr_print(&value, session->out))
         status = cmdr_error(&inner, "output failed");

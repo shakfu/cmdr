@@ -1797,10 +1797,16 @@ static int if_shape(size_t argc, const cmdr_value *argv, size_t start, int parti
             return 1;
         }
         size_t at = first ? i : i + 1, need = !first && !strcmp(word, "else") ? 1 : 2;
-        for (size_t k = at; k < at + need; ++k)
-            if (k >= argc || (argv[k].kind != CMDR_BLOCK && !(partial && argv[k].kind == CMDR_NONE)))
-                return cmdr_error(error, "if: expected a block for %s",
-                                  need == 1 ? "else" : k == at ? "COND" : "THEN");
+        for (size_t k = at; k < at + need; ++k) {
+            if (k < argc && (argv[k].kind == CMDR_BLOCK || (partial && argv[k].kind == CMDR_NONE)))
+                continue;
+            char *got = k < argc ? cmdr_describe(&argv[k]) : NULL;
+            cmdr_error(error, "if: expected a block for %s, got %s; write "
+                       "if VALUE { equals 0 } { (_) text yes } else { (_) text no }",
+                       need == 1 ? "else" : k == at ? "COND" : "THEN", got ? got : "nothing");
+            free(got);
+            return 1;
+        }
         if (need == 1) {
             if (at + 1 != argc) return cmdr_error(error, "if: else must come last");
             *otherwise = at;
