@@ -212,6 +212,11 @@ ssize_t editor_read(editor *ed, const char *prompt, char **line, size_t *capacit
     return (ssize_t)n + 1;
 }
 
+int editor_continues(const editor *ed, const char *pipeline)
+{
+    return ed->next && cmdr_continues(pipeline, ed->next);
+}
+
 static int erase_comment(const cmdr_token *t, void *data)
 {
     if (t->kind == CMDR_TOKEN_COMMENT) memset((char *)data + t->start, ' ', t->end - t->start);

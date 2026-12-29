@@ -246,8 +246,16 @@ static int help_command(const cmdr *repl, void *user, size_t argc, const cmdr_va
         fprintf(out, "%-*s  %s\n", width, usage, active[i]->docstring ? active[i]->docstring : "");
         free(usage);
     }
-    fputs("Compose with |; the returned value becomes the next command's first argument.\n"
-          "Quote spaces and pipes; { (a b) ... } is a block taking $a and $b.\n"
+    fputs("\nSyntax:\n"
+          "  a | b x           b's first argument is a's result, then x\n"
+          "  $(count $xs)      a command's result as an argument; (count $xs) is plain text\n"
+          "  \"a b\", '|'        quotes keep spaces and pipes; $x in quotes is plain text\n"
+          "  concat a $x       joins text; so does format '{} of {}' $x $y\n"
+          "  { (a b=1) ... }   a block taking $a and $b, whose default is 1\n"
+          "  { upper }         without (...), the block's input is its first command's first argument\n"
+          "  { () read f }     a block without input; { (_) ... } ignores its input\n"
+          "  let n             names the piped value $n, for later stages; passes nothing on\n"
+          "Put | between all stages, in a block too. A line may end or start with it.\n"
           "... marks parameters with defaults; help NAME shows them.\n", out);
     fclose(out);
     free(active);
@@ -888,10 +896,27 @@ static int track(const cmdr_token *t, void *data)
     return 0;
 }
 
+/* The first byte of line that is not a blank. */
+static char lead(const char *line)
+{
+    while (*line != '\n' && isspace((unsigned char)*line)) ++line;
+    return *line;
+}
+
 static int blank_or_comment(const char *line)
 {
-    while (isspace((unsigned char)*line)) ++line;
-    return !*line || *line == '#';
+    char c = lead(line);
+    return !c || c == '\n' || c == '#';
+}
+
+int cmdr_continues(const char *pipeline, const char *rest)
+{
+    if (blank_or_comment(pipeline)) return 0;
+    while (*rest && blank_or_comment(rest)) {
+        rest += strcspn(rest, "\n");
+        rest += *rest == '\n';
+    }
+    return lead(rest) == '|';
 }
 
 int cmdr_join(char **pipeline, size_t *used, const char *line, size_t n)
@@ -963,42 +988,53 @@ int cmdr_session_check(cmdr_session *session, FILE *in, const char *path, char *
     return status;
 }
 
+/* Run, or check, a script's pipeline that starts at line first. */
+static int run_pipeline(cmdr_session *session, const char *pipeline, const char *path,
+                        unsigned long first, char **error)
+{
+    cmdr_value value = {0};
+    char *inner;
+    int status = session->checking ? cmdr_declare(session->head.parent, session, pipeline, &inner)
+                                   : cmdr_session_eval(session, pipeline, &value, &inner);
+    if (!status && session->out) status = cmdr_renderable(&value, &inner);
+    if (!status && session->out && cmdr_print(&value, session->out))
+        status = cmdr_error(&inner, "output failed");
+    cmdr_free(&value);
+    if (status) {
+        cmdr_error(error, "%s:%lu: %s", path, first, inner ? inner : "command failed");
+        cmdr_place_failure(path, first, 1);
+    }
+    free(inner);
+    return status;
+}
+
 static int run_script(cmdr_session *session, FILE *in, const char *path, char **error)
 {
     *error = NULL;
     char *line = NULL, *pipeline = NULL;
     size_t capacity = 0, used = 0;
     unsigned long number = 0, first = 0;
-    int status = 0;
+    int status = 0, complete = 0; /* complete: pipeline runs unless a '|' starts the next line. */
     for (;;) {
         ssize_t n = getline(&line, &capacity, in);
-        if (n >= 0) {
-            ++number;
-            if (!used) first = number;
-            /* Text cannot hold NUL, and parsing would stop there silently. */
-            if (memchr(line, '\0', (size_t)n)) {
-                status = cmdr_error(error, "%s:%lu: NUL byte", path, number);
-                cmdr_place_failure(path, number, 0);
-                break;
-            }
-            if (cmdr_join(&pipeline, &used, line, (size_t)n)) continue;
+        /* Text cannot hold NUL, and parsing would stop there silently. */
+        int nul = n >= 0 && memchr(line, '\0', (size_t)n), skip = n >= 0 && !nul && blank_or_comment(line);
+        if (n < 0 ? used != 0 : complete && !skip && (nul || lead(line) != '|')) {
+            if ((status = run_pipeline(session, pipeline, path, first, error))) break;
+            used = 0;
+            complete = 0;
         }
-        if (!used) break;
-        used = 0;
-        cmdr_value value = {0};
-        char *inner;
-        status = session->checking ? cmdr_declare(session->head.parent, session, pipeline, &inner)
-                                   : cmdr_session_eval(session, pipeline, &value, &inner);
-        if (!status && session->out) status = cmdr_renderable(&value, &inner);
-        if (!status && session->out && cmdr_print(&value, session->out))
-            status = cmdr_error(&inner, "output failed");
-        cmdr_free(&value);
-        if (status) {
-            cmdr_error(error, "%s:%lu: %s", path, first, inner ? inner : "command failed");
-            cmdr_place_failure(path, first, 1);
+        if (n < 0) break;
+        ++number;
+        if (nul) {
+            status = cmdr_error(error, "%s:%lu: NUL byte", path, number);
+            cmdr_place_failure(path, number, 0);
+            break;
         }
-        free(inner);
-        if (status || n < 0) break;
+        if (!used && skip) continue;
+        if (!used) first = number;
+        int more = cmdr_join(&pipeline, &used, line, (size_t)n);
+        if (!skip) complete = !more;
     }
     if (!status && ferror(in)) {
         status = cmdr_error(error, "%s: %s", path, strerror(errno));

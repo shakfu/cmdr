@@ -63,7 +63,8 @@ int main(int argc, char **argv)
         len += source[at + len] == '\n';
         if (!used) first = at;
         at += len;
-        if (cmdr_join(&joined, &used, source + at - len, len) && at < size) continue;
+        if ((cmdr_join(&joined, &used, source + at - len, len) || cmdr_continues(joined, source + at))
+            && at < size) continue;
         used = 0;
         m.base = first;
         cmdr_scan(source + first, at - first, NULL, mark, &m);

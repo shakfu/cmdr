@@ -1566,6 +1566,85 @@ class Commands(unittest.TestCase):
             self.assertEqual(result.stdout, 'a\n')
             self.assertIn(f'{script}:2: unknown command: bogus', result.stderr)
 
+    def test_error_hints(self):
+        # A failed line that holds (COMMAND ...) suggests $(COMMAND ...).
+        for line, name in [('with a { (x) text (upper $x) }', 'upper'),
+                           ('list a b | with (count) { (n) text $n }', 'count'),
+                           ('text a | take (length abc)', 'length'),
+                           ('text a | take ((length a) b)', 'length')]:
+            with self.subTest(line=line):
+                self.run_line(line, error=f'; ({name} ...) is plain text: write $({name} ...) for its result')
+        for line in ['text (a b) | take', 'text "(count)" | take', 'text $(count a) | take', 'each { (count) take $count }']:
+            with self.subTest(line=line):
+                result = self.run_input(line + '\n')
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn('is plain text: write', result.stderr)
+        self.run_line('text (count a)', '(count a)\n')
+        # A block whose first command takes no input says how to write that.
+        hint = 'write { () ... } to take none'
+        for line in ['try { read note.txt } none', 'list a | each { take a 2 }']:
+            with self.subTest(line=line):
+                self.run_line(line, error=hint)
+        for line in ['try { () read } none', 'each { take }', 'text a | read x y']:
+            with self.subTest(line=line):
+                self.assertNotIn(hint, self.run_input(line + '\n').stderr)
+        # help teaches the forms these errors name.
+        overview = self.run_input('help\n').stdout
+        for form in ['$(count $xs)', '{ () read f }', 'Put | between all stages']:
+            self.assertIn(form, overview)
+
+    def test_leading_pipe(self):
+        # In a script, -c, and --check, '|' may start a line; blank and comment
+        # lines between are skipped.
+        source = ("list b a\n"
+                  "| sort\n"
+                  "\n"
+                  "# note\n"
+                  "  | each { (x)\n"
+                  "    upper $x\n"
+                  "    | concat !\n"
+                  "  }\n"
+                  "| join ,\n"
+                  "text c |\n"
+                  "  upper\n"
+                  "| lower\n"
+                  "# end\n"
+                  "text d\n"
+                  "\n"
+                  "text e")
+        expected = 'A!,B!\nc\nd\ne\n'
+        self.run_line(source, expected)
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'script.cmdr'
+
+            def run(source, *args):
+                script.write_text(source)
+                result = subprocess.run([str(BINARY), *args, str(script)], capture_output=True, text=True, timeout=20)
+                return result.returncode, result.stdout, result.stderr
+            self.assertEqual(run(source), (0, expected, ''))
+            self.assertEqual(run(source, '--check'), (0, '', ''))
+            self.assertEqual(run(source.replace('\n', '\r\n')), (0, expected, ''))
+            # The pipeline is checked whole, so its first line has no effect.
+            out = Path(directory) / 'out'
+            code, _, stderr = run(f'text a | write {quote(out)}\n| uper\n')
+            self.assertEqual(code, 1)
+            self.assertIn('script.cmdr:1: unknown command: uper', stderr)
+            self.assertFalse(out.exists())
+            # Positions are in the script.
+            e = json.loads(run('text a\n\ntext b\n# c\n  | uper\n', '--errors', 'json')[2])
+            self.assertEqual((e['line'], e['column']), (5, 5))
+            # A NUL line, a comment, or nothing before the '|' does not join.
+            self.assertEqual(run('text a\n\0\n| upper\n')[:2], (1, 'a\n'))
+            for source, line in [('# note\n| upper\n', 2), ('| upper\n', 1), ('text a |\n| upper\n', 1)]:
+                with self.subTest(source=source):
+                    code, _, stderr = run(source)
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"script.cmdr:{line}: expected a command before '|'", stderr)
+        # Piped stdin runs each line as it arrives, so it cannot look ahead.
+        result = self.run_input('text a\n| upper\ntext b\n')
+        self.assertEqual((result.returncode, result.stdout), (1, 'a\nb\n'))
+        self.assertIn("a line here cannot start with '|'", result.stderr)
+
     def test_audit_parser(self):
         fmt = lambda source: subprocess.run([str(BINARY), '--fmt'], input=source,
                                             capture_output=True, text=True, timeout=20)
@@ -1684,10 +1763,11 @@ class Commands(unittest.TestCase):
                      "        }\n"
                      "    }\n"
                      "} \"Doc\"\n"
-                     "text a |\n"
-                     "    # between\n"
-                     "    upper\n"
-                     "list a | each {\n"
+                     "text a\n"
+                     "# between\n"
+                     "| upper\n"
+                     "list a\n"
+                     "| each {\n"
                      "    # inside\n"
                      "    upper\n"
                      "}\n")
@@ -1702,7 +1782,7 @@ class Commands(unittest.TestCase):
                 "# inside\n"
                 "list a | each { upper }\n")
         # Flat moves comments out of pipelines, so multiline cannot restore them.
-        flat_multiline = multiline.split('text a |')[0] + ("# between\n"
+        flat_multiline = multiline.split('text a\n')[0] + ("# between\n"
                                                             "text a | upper\n"
                                                             "# inside\n"
                                                             "list a | each { upper }\n")
@@ -1712,9 +1792,18 @@ class Commands(unittest.TestCase):
             with self.subTest(args=args, given=given):
                 result = self.run_input(given, '--fmt', *args)
                 self.assertEqual((result.returncode, result.stdout), (0, want), result.stderr)
+        # At top level too, a pipeline that does not fit takes a line per stage.
+        stages = ['read manifest.txt', 'lines', 'compact', "each { (line) re.groups $line '^([^ ]*) *([0-9a-f]*)$' }",
+                  'keep { (g) nth $g 2 | hashlib.sha256-file | not { equals $(nth $g 3 | lower) } }', 'map nth 2']
+        long = '\n| '.join(stages) + '\n'
+        for given in [' | '.join(stages) + '\n', ' |\n  '.join(stages) + '\n', long]:
+            self.assertEqual(self.run_input(given, '--fmt').stdout, long)
+            self.assertEqual(self.run_input(given, '--fmt', '--flat').stdout, ' | '.join(stages) + '\n')
+        self.assertEqual(self.run_input('list a\n| upper\n', '--fmt').stdout, 'list a | upper\n')
         # Both layouts run alike.
         stub = 'def git-in { (d a) text "x\\ny" }\n'
-        outputs = {self.run_input(stub + text + 'tracked .\n').stdout for text in [source, multiline, flat]}
+        outputs = {subprocess.run([str(BINARY), '-c', stub + text + 'tracked .\n'], capture_output=True,
+                                  text=True, timeout=20).stdout for text in [source, multiline, flat]}
         self.assertEqual(len(outputs), 1, outputs)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'a.cmdr'
@@ -1827,7 +1916,10 @@ class Commands(unittest.TestCase):
                                  ('timeout x', 'invalid finite number: x')]:
             with self.subTest(options=options):
                 self.run_line(run(options, 'pwd'), error=message)
-        self.run_line('run-with a pwd', error='usage: run-with OPTIONS PROGRAM')
+        for command in ['run-with', 'spawn']:
+            for value, kind in [("''", 'text'), ('$(json.to-dict {})', 'a dict')]:
+                self.run_line(f'import json\n{command} {value} pwd'.replace('{}', "'{}'"),
+                              error=f'{command}: OPTIONS is a list, such as $(list timeout 5), or $(list) for none; got {kind}')
         self.run_line('list | with { (o) run-with $o }', error='usage: run-with')
         self.run_line('list | with { (o) list | with { (e) run-with $o $e } }', error='usage: run-with')
         self.run_line(run('group 2', 'pwd'), error='group must be 0 or 1')
@@ -1904,7 +1996,6 @@ class Commands(unittest.TestCase):
                                  ('err ""', 'spawn: err must be a path')]:
             with self.subTest(options=options):
                 self.run_line(spawn(options, 'true'), error=message)
-        self.run_line('spawn a true', error='usage: spawn OPTIONS PROGRAM')
         self.run_line('list | with { (o) spawn $o }', error='usage: spawn')
 
     def test_run_all(self):
@@ -1948,6 +2039,7 @@ class Commands(unittest.TestCase):
                                 ('list | run-all 65', 'N must be a whole number from 1 to 64'),
                                 ('list | run-all 1.5', 'N must be a whole number'),
                                 ('list a | run-all 1', 'job 1 is not OPTIONS PROGRAM'),
+                                ('list $(list a pwd) | run-all 1', 'run-all: OPTIONS is a list'),
                                 (jobs(('', 'pwd')) + ' | push $(list $(list)) | run-all 1',
                                  'job 2 is not OPTIONS PROGRAM'),
                                 (jobs(('bogus 1', 'pwd')) + ' | run-all 1', 'run-all: unknown option bogus')]:
@@ -2572,7 +2664,9 @@ class Commands(unittest.TestCase):
 
     def test_help_and_repl(self):
         result = self.run_line('help')
-        lines = result.stdout.splitlines()[:-3]
+        table, syntax = result.stdout.split('\n\n')
+        self.assertTrue(syntax.startswith('Syntax:\n'))
+        lines = table.splitlines()
         rows = [re.fullmatch(r'(\S(?:.*?\S)?) {2,}(\S.*)', line) for line in lines]
         self.assertTrue(all(rows), result.stdout)
         self.assertEqual(len({row.start(2) for row in rows}), 1, result.stdout)
@@ -2757,6 +2851,7 @@ class Commands(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             keys = [b"\x1b[200~text a\rtext b\x1b[201~\r",   # Bracketed paste, two lines.
                     b"\x1b[200~text c |\rupper\r\x1b[201~\r",  # Ends in a newline.
+                    b"\x1b[200~list z y\r| sort\r| join +\x1b[201~\r",  # '|' starts lines.
                     # Typed ahead, unbracketed. quit is in the same chunk: the
                     # harness sends a chunk per read, and these lines are three.
                     b"text d\rtext e\rquit\r"]
@@ -2767,11 +2862,12 @@ class Commands(unittest.TestCase):
             # Each pasted line is echoed after its prompt and runs on its own.
             self.assertIn(b"cmdr> text a\r\na\r\ncmdr> text b\r\nb\r\n", out)
             self.assertIn(b"cmdr> text c |\r\n...> upper\r\nC\r\n", out)
+            self.assertIn(b"cmdr> list z y\r\n...> | sort\r\n...> | join +\r\ny+z\r\n", out)
             self.assertIn(b"\nd\r\n", out)
             self.assertIn(b"\ne\r\n", out)
             self.assertNotIn(b"\x1b[31m[...", out)  # The paste placeholder is not an error.
             history = (Path(home) / '.cmdr_history').read_text().splitlines()
-            self.assertEqual(history, ['text a', 'text b', 'text c | upper', 'text d', 'text e'])
+            self.assertEqual(history, ['text a', 'text b', 'text c | upper', 'list z y | sort | join +', 'text d', 'text e'])
 
     @unittest.skipUnless(os.environ.get('CMDR_EDITOR') == '1', 'built without the editor')
     def test_editor(self):

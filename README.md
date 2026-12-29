@@ -90,7 +90,16 @@ List commands accept lists or newline-separated text; in text, a final newline e
 
 - A NUL byte in source is an error, `NUL byte`.
 
-- A line ending in an unescaped `|` continues on the next line. Blank and comment lines inside a continuation are skipped.
+- A pipeline continues on the next line if a line ends with an unescaped `|`, or if the next line starts with `|`. Blank and comment lines between are skipped:
+
+    ```text
+    read manifest.txt
+    | lines
+    # Skip blank lines.
+    | compact
+    ```
+
+- A leading `|` needs cmdr to see the next line before it runs this one. Scripts, `-c`, `import`, `load`, `--check`, `--fmt`, and text pasted into the REPL can. Lines typed one at a time, and piped stdin, run as they arrive, so there only a trailing `|` continues.
 
 - A block or sub-pipeline may span lines. Inside one, a line break goes next to `|` or the brackets: after `{`, its parameters, or `$(`, before or after `|`, and before `}` or `)`. A break anywhere else is an error, so a missing `|` cannot turn the next stage into arguments. Comment and blank lines inside are skipped.
 
@@ -106,7 +115,7 @@ List commands accept lists or newline-separated text; in text, a final newline e
 
 - Indentation has no meaning; a `|` belongs to the innermost open block.
 
-- `cmdr --fmt` puts each pipeline, block, and sub-pipeline on one line if it fits in 100 columns and holds no comment. It breaks the others one stage per line. In a block or sub-pipeline, each `|` starts a line under the first stage, and `}` or `)` aligns with the line that opened it, as above. At the top level, each broken line ends in `|`.
+- `cmdr --fmt` puts each pipeline, block, and sub-pipeline on one line if it fits in 100 columns and holds no comment. It breaks the others one stage per line: each `|` starts a line under the first stage, and `}` or `)` aligns with the line that opened it, as above.
 
 ### Sub-pipelines
 

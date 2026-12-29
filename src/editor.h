@@ -19,6 +19,8 @@ int editor_color(const editor *ed);
 /* Read a line into *line with a trailing newline, as getline does. Returns
  * -1 at end of input and -2 on Ctrl-C. */
 ssize_t editor_read(editor *ed, const char *prompt, char **line, size_t *capacity);
+/* Whether the rest of a paste continues pipeline; see cmdr_continues. */
+int editor_continues(const editor *ed, const char *pipeline);
 /* Add a complete pipeline to the history, joining continued lines. */
 void editor_remember(editor *ed, const char *pipeline);
 void editor_close(editor *ed);

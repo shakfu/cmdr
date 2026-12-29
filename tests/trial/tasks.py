@@ -16,6 +16,7 @@ class Task:
     data: tuple      # Two dicts of file name to text.
     want: object     # files -> stdout, or (stdout, {file: text}, status); None is unchecked.
     solution: str
+    set: str = "first"  # Help and errors were tuned on the first set; the second is unseen.
 
 
 def lines(*xs):
@@ -66,6 +67,50 @@ def orders(files):
 def config_diff(files):
     a, b = (dict(l.split("=", 1) for l in files[n].splitlines()) for n in ("old.env", "new.env"))
     return lines(*(f"{k}: {a[k]} -> {b[k]}" for k in sorted(a) if k in b and a[k] != b[k]))
+
+
+def json_update(files):
+    package = json.loads(files["package.json"])
+    package["version"] = files["VERSION"].strip()
+    return None, {"package.json": json.dumps(package)}, 0
+
+
+def failed_logs(files):
+    logs = {n: t for n, t in files.items() if n.startswith("logs/") and n.endswith(".log")}
+    return None, {n.replace("logs/", "failed/"): t if "FAIL" in t else None for n, t in logs.items()}, 0
+
+
+def durations(files):
+    total = 0
+    for line in files["times.txt"].splitlines():
+        h, m, s = map(int, line.split(":"))
+        total += 3600 * h + 60 * m + s
+    return lines(total)
+
+
+def common_word(files):
+    words = files["essay.txt"].lower().split()
+    return lines(max(set(words), key=words.count))
+
+
+def json_files(files):
+    def valid(text):
+        try:
+            json.loads(text)
+            return "valid"
+        except ValueError:
+            return "invalid"
+    return lines(*(f"{n[5:]}: {valid(files[n])}" for n in sorted(files) if n.endswith(".json")))
+
+
+def dearest(files):
+    row = max(csv.DictReader(io.StringIO(files["menu.csv"])), key=lambda r: float(r["price"]))
+    return lines(f"{row['dish']} {row['price']}")
+
+
+def overlay(files):
+    merged = {**json.loads(files["base.json"]), **json.loads(files["local.json"])}
+    return lines(*(f"{k}={merged[k]}" for k in sorted(merged)))
 
 
 SUM_CSV = lambda f: lines(num(sum(int(r["qty"]) for r in csv.DictReader(io.StringIO(f["stock.csv"])))))
@@ -145,7 +190,7 @@ TASKS = [
          ({"tags.txt": "red\nblue\nred\ngreen\nblue\n"}, {"tags.txt": "b\na\na\nb\nab\n"}),
          lambda f: lines(*dict.fromkeys(f["tags.txt"].splitlines())),
          "import dict\nread tags.txt | lines | each { (t) list $t 1 } | dict.from-items | dict.keys\n"),
-    Task("order-totals", "orders.json is an array of orders. Each has an id and items, an array of objects with qty and price. For each order, print its id and the sum of qty times price over its items, as in: 7 12.5.",
+    Task("order-totals", "orders.json is an array of orders. Each has an id, which is a number or a string, and items, an array of objects with qty and price. For each order, print its id and the sum of qty times price over its items, as in: 7 12.5.",
          ({"orders.json": '[{"id": 7, "items": [{"qty": 2, "price": 5}, {"qty": 1, "price": 2.5}]}, {"id": 8, "items": [{"qty": 3, "price": 1}]}]'},
           {"orders.json": '[{"items": [{"price": 0.5, "qty": 4}, {"price": 10, "qty": 10}, {"price": 1, "qty": 1}], "id": "x9"}]'}),
          orders,
@@ -159,4 +204,47 @@ TASKS = [
          ({"amounts.txt": "1\n2.5\n3\n"}, {"amounts.txt": "1\ntwo\n3\n"}),
          ledger,
          "read amounts.txt | sum | write total.txt\n"),
+
+    Task("json-update", "package.json is an object with a version key, a string. Set it to the contents of the file VERSION, without its newline, and write package.json back. Keep the other keys. What is printed does not matter.",
+         ({"package.json": '{"name": "a", "version": "1.0.0", "deps": [1, 2]}', "VERSION": "1.1.0\n"},
+          {"package.json": '{"version": "0", "x": {"version": "9"}}', "VERSION": "2.0.0-rc1\n"}),
+         json_update,
+         "import json\nread package.json | json.set version $(read VERSION | trim | json.str) | write package.json\n", "second"),
+    Task("failed-logs", "Copy each .log file in the directory logs that contains FAIL to the directory failed, under the same name. failed does not exist yet. What is printed does not matter.",
+         ({"logs/a.log": "ok\n", "logs/b.log": "x\nFAIL y\n", "logs/n.txt": "FAIL\n"}, {"logs/p.log": "FAIL\n", "logs/q.log": "FAIL\nok\n", "logs/r.log": "fail\n"}),
+         failed_logs,
+         "import fs\nfs.mkdir failed\nfiles logs | keep { ends-with .log } | keep { read | contains FAIL } | for { (p) fs.copy $p $(path-join failed $(path-basename $p)) }\n", "second"),
+    Task("durations", "Each line of times.txt is a duration, HH:MM:SS. Print their total in seconds.",
+         ({"times.txt": "00:01:30\n01:00:05\n"}, {"times.txt": "10:09:08\n00:00:00\n00:59:59\n"}),
+         durations,
+         "read times.txt | lines | each { split : | fold 0 { (t n) mul $t 60 | add $n } } | sum\n", "second"),
+    Task("bars", "Each line of votes.txt is NAME COUNT. For each, print NAME, a space, and COUNT # characters, as in: ann ###. COUNT is at least 1.",
+         ({"votes.txt": "ann 3\nbob 1\n"}, {"votes.txt": "x 12\ny 2\nz 5\n"}),
+         lambda f: lines(*(f"{n} {'#' * int(c)}" for n, c in (l.split() for l in f["votes.txt"].splitlines()))),
+         "import str\nread votes.txt | lines | each { words | with { (w) text $(first $w) $(str.repeat '#' $(last $w)) } }\n", "second"),
+    Task("side-by-side", "Line N of ages.txt is the age of the person on line N of names.txt. Print each as in: Ann Lee is 40.",
+         ({"names.txt": "Ann Lee\nBo\n", "ages.txt": "40\n7\n"}, {"names.txt": "A\nB C\nD\n", "ages.txt": "1\n2\n3\n"}),
+         lambda f: lines(*(f"{n} is {a}" for n, a in zip(f["names.txt"].splitlines(), f["ages.txt"].splitlines()))),
+         "import lists\nlists.zip $(read names.txt | lines) $(read ages.txt | lines) | each { (p) format '{} is {}' $(first $p) $(last $p) }\n", "second"),
+    Task("dearest", "menu.csv has a header row with dish and price among its columns. Print the dish with the highest price, then its price, as in: soup 4.5. No prices are equal.",
+         ({"menu.csv": "dish,price\nsoup,4.5\nsteak,20\npie,7\n"}, {"menu.csv": 'id,price,dish\n1,9.75,"fish, fried"\n2,10.5,stew\n3,2,tea\n'}),
+         dearest,
+         "import csv\nimport dict\nimport lists\nread menu.csv | csv.dicts | lists.sort-n-by { dict.get price } | last | with { (r) text $(dict.get $r dish) $(dict.get $r price) }\n", "second"),
+    Task("probes", "For each NAME, a line of hosts.txt, run sh probe.sh NAME. Print NAME: up if it exits with status 0, else NAME: down.",
+         ({"hosts.txt": "web\ndb\n", "probe.sh": 'echo checking $1\n[ "$1" = web ]\n'}, {"hosts.txt": "a\nb\nc\n", "probe.sh": 'echo oops >&2\ncase $1 in b) exit 7;; esac\n'}),
+         lambda f: "web: up\ndb: down\n" if "web" in f["hosts.txt"] else "a: up\nb: down\nc: up\n",
+         "read hosts.txt | lines | each { (h) run-with $(list) sh probe.sh $h | first | if { equals 0 } { (_) concat $h ': up' } else { (_) concat $h ': down' } }\n", "second"),
+    Task("common-word", "Print the word that occurs most often in essay.txt, in lower case. Words are separated by spaces and newlines, and case does not matter. No other word occurs as often.",
+         ({"essay.txt": "The cat saw the dog\nand THE bird\n"}, {"essay.txt": "b a B\nc b a\n"}),
+         common_word,
+         "import lists\nread essay.txt | lower | words | as all\ndistinct $all | lists.sort-n-by { (w) $all | keep { equals $w } | count } | last\n", "second"),
+    Task("json-files", "For each .json file in the directory data, sorted by name, print its name without the directory and whether it holds valid JSON, as in: a.json: valid or a.json: invalid.",
+         ({"data/b.json": "{\"x\": 1}", "data/a.json": "{x: 1}", "data/c.txt": "{}"}, {"data/m.json": "[1, 2", "data/n.json": "[]", "data/o.json": "\"s\""}),
+         json_files,
+         "import json\nfiles data | keep { ends-with .json } | each { (p) concat $(path-basename $p) ': ' $(read $p | if { json.valid } { (_) text valid } else { (_) text invalid }) }\n", "second"),
+    Task("overlay", "base.json and local.json are objects whose values are strings. Print KEY=VALUE for each KEY in either, sorted by KEY. Where both have a KEY, use the VALUE in local.json.",
+         ({"base.json": '{"port": "80", "host": "a"}', "local.json": '{"port": "81", "debug": "yes"}'},
+          {"base.json": '{"z": "1", "y": "two words"}', "local.json": '{"a": "=", "z": ""}'}),
+         overlay,
+         "import json\nimport dict\ndict.merge $(read base.json | json.load) $(read local.json | json.load) | as all\ndict.keys $all | sort | each { (k) concat $k = $(dict.get $all $k) }\n", "second"),
 ]

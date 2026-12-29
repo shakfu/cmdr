@@ -39,9 +39,9 @@ module.exports = grammar({
   // free between tokens.
   extras: _ => [/[ \t\r]/],
 
-  // After a body's stage, a newline may lead to '|' or to the body's end;
-  // only the token after the gap decides.
-  conflicts: $ => [[$.body_pipeline], [$.sub_body]],
+  // After a stage, a newline may lead to '|' or to the pipeline's end; only
+  // the token after the gap decides.
+  conflicts: $ => [[$.pipeline], [$.body_pipeline], [$.sub_body]],
 
   rules: {
     // Lines, each a pipeline, a comment, or blank; the last may lack a newline.
@@ -59,11 +59,11 @@ module.exports = grammar({
 
     _newline: _ => /\n/,
 
-    // A '|' may end a line; blank and comment lines after it are skipped. A
-    // '#' on the '|' line itself is text.
+    // A '|' may end a line or start the next; blank and comment lines between
+    // are skipped. A '#' after '|' on its line is text.
     pipeline: $ => seq(
       $.stage,
-      repeat(seq('|', repeat(seq($._newline, optional($.comment))), $.stage)),
+      repeat(seq(optional($._gap), '|', optional($._gap), $.stage)),
     ),
 
     stage: $ => stage($, $.word, $._argument),
@@ -115,7 +115,6 @@ module.exports = grammar({
       '}',
     ),
 
-    // Inside a body, a line may also start with '|'.
     body_pipeline: $ => seq(
       alias($.block_stage, $.stage),
       repeat(seq(optional($._gap), '|', optional($._gap), alias($.block_stage, $.stage))),

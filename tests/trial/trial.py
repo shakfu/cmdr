@@ -2,7 +2,7 @@
 """Measure how well a model writes cmdr from its documentation.
 
 For each task the model gets README.md's language sections and the modules'
-help, and replies with a script. A script that fails gets cmdr's JSON error back,
+help, or with --docs help only the help, and replies with a script. A script that fails gets cmdr's JSON error back,
 for up to --tries attempts. The model runs nothing: this program runs the
 script, in a sandbox without network that can write only its own directory.
 
@@ -32,10 +32,10 @@ def cmdr(binary, *args, **kwargs):
     return subprocess.run([str(binary), *args], capture_output=True, text=True, timeout=60, **kwargs)
 
 
-def documentation(binary):
+def documentation(binary, docs):
     readme = (ROOT / "README.md").read_text()
     language = readme[readme.index("## The language"):readme.index("## Using cmdr")]
-    parts = [language, "## Commands\n", cmdr(binary, "-c", "help").stdout]
+    parts = [language if docs == "readme" else "", "## Commands\n", cmdr(binary, "-c", "help").stdout]
     for module in MODULES:
         found = [l for l in cmdr(binary, "-c", f"import {module}\nhelp").stdout.splitlines()
                  if l.startswith(module + ".")]
@@ -64,6 +64,7 @@ def ask_claude(system, prompt, options):
         result = subprocess.run(command, input=prompt, capture_output=True, text=True, timeout=600, cwd=empty)
     try:
         reply = json.loads(result.stdout)
+        options.spent += reply.get("total_cost_usd", 0)
     except ValueError:
         raise RuntimeError(f"claude: {result.stderr.strip() or result.stdout.strip()}"[:500]) from None
     if reply.get("is_error") or "result" not in reply:
@@ -106,13 +107,24 @@ def run(binary, script, files):
         return r.returncode, r.stdout, r.stderr.replace(str(source), "script.cmdr"), left
 
 
+def same(name, got, want):
+    if got is None:
+        return False
+    if name.endswith(".json"):
+        try:
+            return json.loads(got) == json.loads(want)
+        except ValueError:
+            return False
+    return got.rstrip("\n") == want.rstrip("\n")
+
+
 def correct(task, files, outcome):
     want = task.want(files)
     stdout, written, status = want if isinstance(want, tuple) else (want, {}, 0)
     code, out, _, left = outcome
     return (bool(code) == bool(status)
             and (stdout is None or out.rstrip("\n") == stdout.rstrip("\n"))
-            and all((left.get(n) is None) if text is None else (left.get(n) or "").rstrip("\n") == text.rstrip("\n")
+            and all((left.get(n) is None) if text is None else same(n, left.get(n), text)
                     for n, text in written.items()))
 
 
@@ -125,6 +137,8 @@ def attempt(task, binary, options, system):
         if options.agent == "reference":
             script = task.solution
         else:
+            if options.spent >= options.budget:
+                return {**record, "outcome": "no reply", "error": "the budget is spent"}
             try:
                 reply, cost = ask_claude(system, prompt, options)
             except (RuntimeError, subprocess.TimeoutExpired) as e:
@@ -152,17 +166,22 @@ def main():
     parser.add_argument("--agent", choices=["reference", "claude"], required=True)
     parser.add_argument("--model")
     parser.add_argument("--tasks", help="comma-separated names; default all")
+    parser.add_argument("--set", choices=["first", "second", "all"], default="all")
     parser.add_argument("--tries", type=int, default=4)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--call-budget", type=float, default=0.5, help="dollars; the most one call may cost")
+    parser.add_argument("--budget", type=float, default=3, help="dollars; no call starts once this is spent")
+    parser.add_argument("--docs", choices=["readme", "help"], default="readme")
+    parser.add_argument("--repeat", type=int, default=1, help="runs of each task")
     parser.add_argument("--cmdr", type=Path, default=ROOT / "build-all" / "cmdr")
     parser.add_argument("--out", type=Path, help="write the records here, as JSON")
     options = parser.parse_args()
-    names = options.tasks.split(",") if options.tasks else [t.name for t in TASKS]
+    names = options.tasks.split(",") if options.tasks else [t.name for t in TASKS if options.set in (t.set, "all")]
     if unknown := set(names) - {t.name for t in TASKS}:
         parser.error(f"unknown tasks: {', '.join(sorted(unknown))}")
-    chosen = [t for t in TASKS if t.name in names]
-    system = INTRO + documentation(options.cmdr)
+    chosen = [t for t in TASKS if t.name in names for _ in range(options.repeat)]
+    system = INTRO + documentation(options.cmdr, options.docs)
+    options.spent = 0
     with ThreadPoolExecutor(options.jobs) as pool:
         records = list(pool.map(lambda t: attempt(t, options.cmdr, options, system), chosen))
     if options.out:
@@ -172,7 +191,7 @@ def main():
         print(f"{r['task']:14} {r['outcome']:20} {len(r['attempts'])}  {kinds or r.get('error', '')}")
     tally = lambda name: sum(r["outcome"] == name for r in records)
     first = sum(r["outcome"] == "right" and len(r["attempts"]) == 1 for r in records)
-    print(f"\n{len(records)} tasks: {first} right first time, {tally('right')} right in the end, "
+    print(f"\n{len(records)} runs: {first} right first time, {tally('right')} right in the end, "
           f"{tally('silently wrong')} silently wrong, {tally('fails on other data')} fail on other data, "
           f"{tally('failed')} failed, {tally('no reply')} no reply; ${sum(r['cost'] for r in records):.2f}")
     return 0 if options.agent != "reference" or first == len(records) else 1

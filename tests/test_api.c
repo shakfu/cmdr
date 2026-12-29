@@ -542,6 +542,10 @@ static void joining(void)
     CHECK(!cmdr_join(&pipeline, &used, "each { text \"a\n", 15));
     used = 0;
     CHECK(!cmdr_join(&pipeline, &used, "text a\\\n", 8));
+    /* A '|' that starts the next line continues, past blank and comment lines. */
+    CHECK(cmdr_continues("text a\n", "\n # note |\n\t| upper\n"));
+    CHECK(!cmdr_continues("text a\n", "text b\n| upper\n") && !cmdr_continues("text a\n", "# | x\n"));
+    CHECK(!cmdr_continues("# note\n", "| upper\n") && !cmdr_continues("\n", "| upper\n"));
     free(pipeline);
 }
 

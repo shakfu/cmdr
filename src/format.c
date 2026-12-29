@@ -307,24 +307,7 @@ static void hoist(buffer *b, const pipeline *p)
     comment_lines(b, p->comments, p->ncomments, 0);
 }
 
-/* Width of the buffer's last line. */
-static size_t column(const buffer *b)
-{
-    size_t i = b->used;
-    while (i && b->text[i - 1] != '\n') --i;
-    return b->used - i;
-}
-
-static int lines_fit(const char *text)
-{
-    for (size_t n; *text; text += n + (text[n] == '\n'))
-        if ((n = strcspn(text, "\n")) > WIDTH) return 0;
-    return 1;
-}
-
-/* A top-level pipeline. One that does not fit breaks its blocks, keeping its
- * stages on one line. If that still overflows, or comments sit between its
- * stages, each stage takes a line, continued by a trailing '|'. */
+/* A top-level pipeline: on one line if it fits, else as a body's. */
 static void top(buffer *b, const pipeline *p, int flat_layout)
 {
     if (flat_layout || (!has_comments(p) && flat_width(p) <= WIDTH)) {
@@ -333,30 +316,7 @@ static void top(buffer *b, const pipeline *p, int flat_layout)
         puts_(b, "\n");
         return;
     }
-    int between = 0;
-    for (size_t i = 0; i < p->count; ++i) between |= p->stages[i].ncomments != 0;
-    if (!between) {
-        buffer one = {0};
-        puts_(&one, "");
-        for (size_t i = 0; i < p->count; ++i) {
-            if (i) puts_(&one, " | ");
-            stage_lines(&one, &p->stages[i], 0, column(&one));
-        }
-        int fit = p->count == 1 || lines_fit(one.text);
-        if (fit) {
-            puts_(b, one.text);
-            puts_(b, "\n");
-        }
-        free(one.text);
-        if (fit) return;
-    }
-    for (size_t i = 0; i < p->count; ++i) {
-        size_t indent = i ? INDENT : 0;
-        comment_lines(b, p->stages[i].comments, p->stages[i].ncomments, indent);
-        spaces(b, indent);
-        stage_lines(b, &p->stages[i], indent, indent);
-        puts_(b, i + 1 < p->count ? " |\n" : "\n");
-    }
+    body_lines(b, p, 0);
 }
 
 typedef enum { BLANK, COMMENT, PIPELINE } line_kind;
@@ -385,7 +345,7 @@ static int split(const char *source, chunk **chunks, size_t *count, char **error
             first_line = line;
         }
         p += n;
-        if (cmdr_join(&joined, &used, p - n, n) && *p) continue;
+        if ((cmdr_join(&joined, &used, p - n, n) || cmdr_continues(joined, p)) && *p) continue;
         /* Check what a script runs: the joined text, without comment lines. */
         size_t joined_length = used;
         used = 0;

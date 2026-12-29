@@ -180,7 +180,7 @@ static int evaluate_lines(cmdr_session *session, const char *text)
         n += text[n] == '\n';
         ++number;
         if (!used) first = number;
-        if (!cmdr_join(&pipeline, &used, text, n) && used) {
+        if (!cmdr_join(&pipeline, &used, text, n) && used && !cmdr_continues(pipeline, text + n)) {
             used = 0;
             status = evaluate(session, pipeline, first);
         }
@@ -387,13 +387,25 @@ static int run(cmdr_session *session, const char *banner)
             continue;
         }
         if (n >= 0 && cmdr_join(&pipeline, &used, line, (size_t)n)) continue;
+#ifdef CMDR_EDITOR
+        if (ed && used && editor_continues(ed, pipeline)) continue; /* The rest of a paste. */
+#endif
         if (!used) break;
         used = 0;
         if (interactive && quits(pipeline)) break;
 #ifdef CMDR_EDITOR
         if (ed) editor_remember(ed, pipeline);
 #endif
-        if (evaluate(session, pipeline, first)) status = 1;
+        size_t blanks = strspn(pipeline, " \t");
+        if (pipeline[blanks] == '|') { /* Each line runs as it arrives; a script can look ahead. */
+            report(NULL, "a line here cannot start with '|', since the line before it has run; "
+                   "end that line with '|'",
+                   &(cmdr_failure){.kind = CMDR_FAILURE_SYNTAX, .checked = 1, .line = first, .end_line = first,
+                                   .column = blanks + 1, .end_column = blanks + 2});
+            status = 1;
+        } else if (evaluate(session, pipeline, first)) {
+            status = 1;
+        }
         if (cmdr_interrupted()) break;
         if (n < 0) break;
     }

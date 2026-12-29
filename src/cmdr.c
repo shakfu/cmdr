@@ -1060,6 +1060,49 @@ static int check_bodies(const cmdr_command *command, const stage *s, size_t at, 
     return status;
 }
 
+/* Append more to *error. */
+static void extend(char **error, const char *more)
+{
+    char *inner = *error;
+    cmdr_error(error, "%s%s", inner ? inner : "command failed", more);
+    free(inner);
+}
+
+typedef struct {
+    const cmdr *repl;
+    const char *text;
+    char name[64];
+} call_search;
+
+/* Find a plain word such as "(count", where count is a command. */
+static int find_call(const cmdr_token *t, void *data)
+{
+    call_search *c = data;
+    const char *p = c->text + t->start, *end = c->text + t->end;
+    if (t->kind != CMDR_TOKEN_WORD || !t->plain || *p != '(') return 0;
+    while (p < end && *p == '(') ++p;
+    size_t n = 0;
+    while (p + n < end && p[n] != ')') ++n;
+    if (!n || n >= sizeof(c->name)) return 0;
+    memcpy(c->name, p, n);
+    c->name[n] = '\0';
+    if (cmdr_find(c->repl, c->name)) return 1;
+    c->name[0] = '\0';
+    return 0;
+}
+
+/* A failed line that holds (COMMAND ...) probably meant $(COMMAND ...). */
+static void suggest_sub(const cmdr *repl, const char *line, char **error)
+{
+    call_search c = {repl, line, ""};
+    if (cmdr_interrupted()) return;
+    cmdr_scan(line, strlen(line), NULL, find_call, &c);
+    if (!c.name[0]) return;
+    char more[160];
+    snprintf(more, sizeof(more), "; (%s ...) is plain text: write $(%s ...) for its result", c.name, c.name);
+    extend(error, more);
+}
+
 /* Check the count of each stage of a compiled body and its sub-pipelines;
  * nested blocks were checked when they compiled. input is set if the first
  * stage receives a value. */
@@ -1076,6 +1119,12 @@ static int check_counts(const cmdr *repl, const program *pg, int input, char **e
         if (check_count(command, s->count - 1 + piped, error)
             || check_bodies(command, s, 0, piped, error)) {
             failing_command(command->name, command->usage);
+            /* The count is right without the input: the block meant to take none. */
+            char *ignored = NULL;
+            if (!i && input && !check_count(command, s->count - 1, &ignored))
+                extend(error, "; a block without parameters passes its input to its first command: "
+                       "write { () ... } to take none, or { (x) ... } to name it");
+            free(ignored);
             return 1;
         }
     }
@@ -1524,6 +1573,7 @@ int cmdr_declare(const cmdr *repl, const void *session, const char *line, char *
     int status = compile_line(repl, line, &pg, error), compiled = !status;
     if (compiled) status = declare(repl, session, &pg, error);
     finish_line(repl, line, status, 1, outer);
+    if (status) suggest_sub(repl, line, error);
     if (compiled) dispose(&pg);
     return status;
 }
@@ -1535,6 +1585,7 @@ int cmdr_eval(const cmdr *repl, const char *line, cmdr_value *result, char **err
     uint64_t outer_line = begin_line();
     if (compile_line(repl, line, &pg, error)) {
         finish_line(repl, line, 1, 1, outer_line);
+        suggest_sub(repl, line, error);
         return 1;
     }
     /* A line, such as a module's run by import from a block, binds at its own top level. */
@@ -1543,6 +1594,7 @@ int cmdr_eval(const cmdr *repl, const char *line, cmdr_value *result, char **err
     int status = evaluate(repl, &pg, NULL, 1, NULL, NULL, 0, result, error);
     block_depth = outer;
     finish_line(repl, line, status, 0, outer_line);
+    if (status) suggest_sub(repl, line, error);
     dispose(&pg);
     return status;
 }

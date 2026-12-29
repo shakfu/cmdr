@@ -58,17 +58,25 @@
 
 - `--errors json` and `cmdr_last_failure`: each failure's kind, position, command, and usage, and whether any stage of its pipeline ran. A host or coding agent had to parse messages, and a script's named only the line its pipeline started on. A def's failure is placed at the call, not in its body, since the caller wrote the call. The C API copies a per-thread record over adding a parameter to `cmdr_eval`, so existing hosts compile unchanged.
 
-- Embedding: `cmdr_session_limit` limits each line's time and added heap. A line over a limit fails as an interrupted one does, with failure kind `CMDR_FAILURE_LIMIT`, and `cmdr_interrupted` reports it, so an extension that already checks that function needs no change. A host could stop a line only from a signal handler or another thread, with a flag that stopped every session. Memory is measured from the allocator over counting `cmdr_realloc`, which cannot see `free`: a long loop that reuses memory would pass such a limit. `replace`, `join`, `format`, `re.replace`, and `random.choices` now also stop on an interrupt.
-
-- `cmdr --limit-time SECONDS` sets that time limit on each pipeline, for coding agents that call `cmdr` without a timeout of their own. Per pipeline over per process, so the REPL and long scripts can use it.
-
   ```text
   cmdr --errors json -c 'text x | write f | take'
   ```
 
+- Embedding: `cmdr_session_limit` limits each line's time and added heap. A line over a limit fails as an interrupted one does, with failure kind `CMDR_FAILURE_LIMIT`, and `cmdr_interrupted` reports it, so an extension that already checks that function needs no change. A host could stop a line only from a signal handler or another thread, with a flag that stopped every session. Memory is measured from the allocator over counting `cmdr_realloc`, which cannot see `free`: a long loop that reuses memory would pass such a limit. `replace`, `join`, `format`, `re.replace`, and `random.choices` now also stop on an interrupt.
+
+- `cmdr --limit-time SECONDS` sets that time limit on each pipeline, for coding agents that call `cmdr` without a timeout of their own. Per pipeline over per process, so the REPL and long scripts can use it.
+
+- A line that starts with `|` continues the pipeline before it, as it already did inside a block. A model writing cmdr used this layout, and the first line ran on its own before the error. It works where cmdr can read ahead: scripts, `-c`, `--check`, `--fmt`, and a paste into the REPL. Typed lines and piped stdin still run as they arrive, since waiting for the next line would hold back each result. `cmdr_continues` gives a host the same rule.
+
 - Embedding: `.body = CMDR_BODY(AT, COUNT)` in `cmdr_command` declares where a command takes a block and how many values it gives it, so its lines get the check below.
 
 ### Changed
+
+- `help` ends with a syntax summary, and two errors say how to fix the line. A line that fails and holds `(count $x)` suggests `$(count $x)`, and a block such as `{ read f }`, whose first command has one argument too many, suggests `{ () ... }`. In a trial, a model given only `help` never used `$(...)`, which `help` did not mention, and wrote `(...)` in 10 of its 11 failed runs.
+
+- `run-with`, `run-all`, and `spawn` say that OPTIONS is a list, and what they got, where they printed only their usage. `help` says so too. Models passed a dict or `''`.
+
+- `cmdr --fmt` breaks a top-level pipeline as it breaks a block's: one stage per line, each `|` leading. It ended lines with `|` before, and kept stages on one line when breaking their blocks was enough. `--flat` is unchanged. Broken output no longer runs through piped stdin; use a file or `-c`.
 
 - A block written in a line with parameters its command does not supply fails before any stage runs. `text x | write f | each { (a b) concat $a $b }` wrote `f`, then failed. So does text where a command needs a block. A wrong count inside a block fails the whole line, where an enclosing `try` caught it.
 

@@ -8,15 +8,23 @@
 
   - A deprecation warning, printed once per session to stderr.
 
-- [ ] **Run the model trial.** `tests/trial/trial.py` measures how well a model writes cmdr from its documentation, over 20 tasks. The reference scripts pass, and no model has been called. It needs macOS's `sandbox-exec` and a logged-in `claude`, and its calls are paid.
+- [ ] **Follow up the model trial.** `tests/trial/trial.py` measures how well a model writes cmdr from its documentation, over 20 tasks, the first set. Its calls are paid. Right first time, then within four tries:
 
-  - Check the harness, without a model: `python3 tests/trial/trial.py --agent reference`.
+  | Model | Documentation | Runs | First | In the end |
+  |-|-|-|-|-|
+  | Sonnet 5.6 | README | 20 | 19 | 20 |
+  | Haiku 5.5 | `help`, before its syntax summary | 60 | 22 | 44 |
+  | Haiku 5.5 | `help`, with it and the error hints | 60 | 36 | 55 |
 
-  - Run one task first, to see the cost: `python3 tests/trial/trial.py --agent claude --model claude-sonnet-5-6 --call-budget 0.10 --tasks env-diff --out one.json`. Then drop `--tasks`. All 20 make 20 to 80 calls, so at most about $8.
+  - The last row also has a corrected `order-totals` task, worth 3 of its first-time runs.
 
-  - Read the `silently wrong` records first. They show where the language accepts a mistake.
+  - `tasks.py` has a second set of 10 tasks, `--set second`, that no model has seen and no help text was tuned on. Measure on it next.
 
-  - The model only writes scripts. A trial in which an agent explores files and runs `cmdr` itself is a later step.
+  - `if` with a value for COND, as `if $(lists.index-of $xs $x) ...`: the predicate fails the line before `if` runs.
+
+  - Repeat it: `python3 tests/trial/trial.py --agent claude --model claude-haiku-5-5 --docs help --set second --repeat 3 --jobs 8 --budget 3 --out FILE`. Check the harness first with `--agent reference`.
+
+  - A trial in which an agent explores files and runs `cmdr` itself is a later step.
 
 ## Medium
 

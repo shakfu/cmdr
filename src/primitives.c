@@ -69,7 +69,8 @@ static int finish(buffer *b, cmdr_value *result)
 
 static const char *kind_name(const cmdr_value *v)
 {
-    return v->kind == CMDR_LIST ? "a list" : v->kind == CMDR_DICT ? "a dict" : "a block";
+    return v->kind == CMDR_TEXT ? "text" : v->kind == CMDR_LIST ? "a list"
+         : v->kind == CMDR_DICT ? "a dict" : "a block";
 }
 
 /* NAME is the command reporting the error, or NULL. */
@@ -759,6 +760,9 @@ enum { RUN_OPTIONS = 0x1ff, SPAWN_OPTIONS = 0x71 };
 static int parse_options(const cmdr_value *options, process *p, int allowed, char **error)
 {
     const char *who = p->name;
+    if (options->kind != CMDR_LIST)
+        return cmdr_error(error, "%s: OPTIONS is a list, such as $(list timeout 5), or $(list) for none; got %s",
+                          who, kind_name(options));
     if (options->count % 2) return cmdr_error(error, "%s: OPTIONS must be NAME VALUE pairs", who);
     enum { NAMES = 9 };
     int seen[NAMES] = {0};
@@ -809,7 +813,7 @@ static int parse_options(const cmdr_value *options, process *p, int allowed, cha
 COMMAND(run_with_command)
 {
     static const char usage[] = "usage: run-with OPTIONS PROGRAM [ARG ...]";
-    if (argc < 2 || argv[0].kind != CMDR_LIST) return cmdr_error(error, usage);
+    if (argc < 2) return cmdr_error(error, usage);
     process p = {.name = "run-with", .input = "", .capture = 1};
     if (parse_options(&argv[0], &p, RUN_OPTIONS, error)) return 1;
     char **args = NULL;
@@ -953,7 +957,7 @@ COMMAND(run_all_command)
     for (size_t i = 0; i < n && !status; ++i) {
         const cmdr_value *spec = &argv[0].items[i];
         size_t count = 0;
-        if (spec->kind != CMDR_LIST || spec->count < 2 || spec->items[0].kind != CMDR_LIST)
+        if (spec->kind != CMDR_LIST || spec->count < 2)
             status = cmdr_error(error, "run-all: job %zu is not OPTIONS PROGRAM [ARG ...]", i + 1);
         else if (!(status = parse_options(&spec->items[0], &jobs[i].p, RUN_OPTIONS, error)))
             for (size_t k = 1; k < spec->count && !status; ++k)
@@ -999,7 +1003,7 @@ static void track_detached(pid_t child)
 COMMAND(spawn_command)
 {
     static const char usage[] = "usage: spawn OPTIONS PROGRAM [ARG ...]";
-    if (argc < 2 || argv[0].kind != CMDR_LIST) return cmdr_error(error, usage);
+    if (argc < 2) return cmdr_error(error, usage);
     process p = {.name = "spawn", .input = "", .detach = 1};
     if (parse_options(&argv[0], &p, SPAWN_OPTIONS, error)) return 1;
     char **args = NULL;
@@ -2015,9 +2019,9 @@ static const cmdr_command effects[] = {
     TEXT("run-line", "run-line PROGRAM [ARG ...]", 1, CMDR_ANY, "Run an executable that prints one line; return it without its newline", run_line_command),
     TEXT("run-live", "run-live PROGRAM [ARG ...]", 1, CMDR_ANY, "Run on cmdr's own stdin, stdout, and stderr, returning nothing", run_live_command),
     TEXT("run-in", "run-in TEXT PROGRAM [ARG ...]", 2, CMDR_ANY, "Run with TEXT on stdin, returning stdout", run_in_command),
-    VALUE("run-with", "run-with OPTIONS PROGRAM [ARG ...]", 2, CMDR_ANY, "Run with dir, env, stdin, stdin-file, timeout, group, out, err, and capture; return STATUS STDOUT STDERR", run_with_command),
+    VALUE("run-with", "run-with OPTIONS PROGRAM [ARG ...]", 2, CMDR_ANY, "Run a program; return the list STATUS STDOUT STDERR. OPTIONS is a list, as $(list timeout 5), or $(list) for none, of dir, env, stdin, stdin-file, timeout, group, out, err, and capture", run_with_command),
     VALUE("run-all", "run-all JOBS N", 2, 2, "Run jobs, each OPTIONS PROGRAM [ARG ...], N at once; return each one's STATUS STDOUT STDERR", run_all_command),
-    VALUE("spawn", "spawn OPTIONS PROGRAM [ARG ...]", 2, CMDR_ANY, "Start a program in its own session with dir, env, out, and err; return its pid without waiting", spawn_command),
+    VALUE("spawn", "spawn OPTIONS PROGRAM [ARG ...]", 2, CMDR_ANY, "Start a program in its own session; return its pid without waiting. OPTIONS is a list, $(list) for none, of dir, env, out, and err", spawn_command),
 };
 
 static const cmdr effect_table = {effects, sizeof(effects) / sizeof(effects[0]), NULL};

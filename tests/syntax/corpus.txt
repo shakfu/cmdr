@@ -52,6 +52,21 @@ list a |
 
 # skipped
   upper
+=== ok: a line that starts with '|' continues over blank and comment lines
+list a
+| upper
+
+# skipped
+  | each { (x)
+    text $x
+  }
+| join ,
+text b
+# not a continuation
+text c
+=== error: '|' after only a comment
+# note
+| upper
 === ok: a sub-pipeline spans lines
 text $(
   upper a

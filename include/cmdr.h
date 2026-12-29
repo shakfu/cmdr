@@ -242,6 +242,11 @@ int cmdr_print(const cmdr_value *value, FILE *out);
  * '|', a block or sub-pipeline is open outside quotes, or the line is blank or
  * a comment inside a continuation and became an empty line. */
 int cmdr_join(char **pipeline, size_t *used, const char *line, size_t n);
+/* Return 1 if rest, the source after a pipeline that cmdr_join ended, goes on
+ * with it: its first line that is not blank or a comment starts with '|'. Join
+ * the lines up to that one too. A reader that runs each line as it arrives
+ * cannot call this, so there a pipeline continues only by a trailing '|'. */
+int cmdr_continues(const char *pipeline, const char *rest);
 
 /* A token of cmdr source, as cmdr_scan reports it. A parameter's default is
  * a WORD that starts at its '='. */

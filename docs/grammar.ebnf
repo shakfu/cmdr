@@ -5,6 +5,7 @@
  *
  * The rules live in these functions:
  *   src/session.c  cmdr_join        line joining (section 1)
+ *                  cmdr_continues   a leading "|" (section 1)
  *   src/cmdr.c     comment_end      comments (section 2)
  *                  parse            pipelines and stages (section 2)
  *                  read_lexeme      words, references, and bracket extents
@@ -36,7 +37,10 @@ physical_line ::= [^#x0#xA]*
 /* Joining (cmdr_join) reads physical lines into a unit. While the unit ends
  * in "|", or a block or sub-pipeline is open outside quotes, the next
  * physical line is appended after a NL; a blank or comment line is dropped
- * there. A quote never spans lines: a unit that ends inside one ends there.
+ * there. A unit that holds a stage also continues if the next line that is
+ * not blank or a comment starts with "|", after any S (cmdr_continues). REPL
+ * lines, unless pasted together, and piped stdin run as they arrive, so this
+ * second rule does not apply to them. A quote never spans lines: a unit that ends inside one ends there.
  * Each unit is parsed as body, checked (section 7), and run before the next
  * unit is joined. --fmt checks each unit as joined, without running it. */
 unit          ::= body

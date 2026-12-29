@@ -47,7 +47,7 @@ def tracked { (d) git-in $d $(list ls-files) | lines | with { (fs) list dir $d |
    Anywhere else it is an error: `newline inside a block must be next to '|'`.
 3. Inside a block, a line whose first non-blank character is `#` is a comment. Blank lines are skipped. This extends the README's rule, "A line starting with `#` is a comment", to block bodies.
 
-4. At top level, only a trailing `|` continues a line. A leading `|` would need the REPL to read ahead.
+4. At top level, only a trailing `|` continues a line. A leading `|` would need the REPL to read ahead. Superseded: scripts, `-c`, and pastes now read ahead, and `--fmt` leads each top-level stage with `|`; see `cmdr_continues`. Typed lines and piped stdin keep this rule.
 
 `tracked` becomes:
 
