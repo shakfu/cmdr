@@ -1000,8 +1000,9 @@ class Commands(unittest.TestCase):
         result = run('0.3', '-c', "text a\ntry { () run sleep 30 } caught\ntext b")
         self.assertEqual((result.returncode, result.stdout, result.stderr), (1, 'a\n', f'cmdr: {message}\n'))
         # Piped stdin continues, and each pipeline has the whole limit.
-        result = run('0.3', stdin='run sleep 30\nrun sleep 0.2\nrun sleep 0.2\ntext b\n')
-        self.assertEqual((result.returncode, result.stdout.strip(), result.stderr), (1, 'b', f'cmdr: {message}\n'))
+        result = run('1.5', stdin='run sleep 30\nrun sleep 0.9\nrun sleep 0.9\ntext b\n')
+        self.assertEqual((result.returncode, result.stdout.strip(), result.stderr),
+                         (1, 'b', f'cmdr: {message}\n'.replace('0.3', '1.5')))
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / 's.cmdr'
             script.write_text('text a\nrun sleep 30\ntext b\n')
@@ -1994,6 +1995,16 @@ class Commands(unittest.TestCase):
         self.run_line('list | push | count', '0\n')
         # A list item stays one item, so fold can collect lists.
         self.run_line('list a | with { (xs) push $xs $xs } | count', '2\n')
+        # A list may hold copies of itself, at any depth. LeakSanitizer reports a cycle.
+        for source, expected in [
+            ('list a | with { (xs) push $xs $xs | push $xs $xs } | with { (l) text $(count $l) $(first $l) $(nth $l 4 | join ,) }', '4 a a'),
+            ('list a | with { (xs) push $xs $(list b $(list $xs)) } | nth 2 | nth 2 | nth 1 | join ,', 'a'),
+            ('dict k v | with { (d) dict.set $d self $d } | dict.get self | dict.get k', 'v'),
+            # Shared items make this value huge when walked; the check is bounded.
+            ('list a | with { (xs) repeat 60 { () text x } | fold $xs { (acc _) list $acc $acc } | with { (big) push $xs $big } } | count', '2'),
+        ]:
+            with self.subTest(source=source):
+                self.assertEqual(self.run_input(source + '\n').stdout, expected + '\n')
         self.run_line('list | with { (none) list a b | fold $none { (acc x) list $x $x | '
                       'with { (p) push $acc $p } } } | each { join , } | join ";"', 'a,a;b,b\n')
         self.run_line('push', error='usage: push LIST_OR_LINES [VALUE ...]')

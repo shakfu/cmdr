@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L /* clock_gettime. */
+#define _DARWIN_C_SOURCE /* malloc/malloc.h needs it beside _POSIX_C_SOURCE. */
 #include "cmdr.h"
 
 #include <ctype.h>
@@ -344,10 +346,29 @@ void cmdr_unshare(cmdr_value *value)
     if (value->store && atomic_load(&value->store->refs) > 1) own(value, value->count);
 }
 
+/* Whether value may hold s, looking at no more than *budget items. */
+static int reaches(const cmdr_value *value, const cmdr_store *s, size_t *budget)
+{
+    if (value->store == s) return 1;
+    for (size_t i = 0; i < value->count; ++i) {
+        if (!*budget) return 1;
+        --*budget;
+        if (value->items[i].count && reaches(&value->items[i], s, budget)) return 1;
+    }
+    return 0;
+}
+
 void cmdr_push(cmdr_value *list, cmdr_value item)
 {
     size_t end = list->count;
     cmdr_store *s = list->store;
+    /* A store that held itself, as after push $xs $xs, would never be freed.
+     * The budget keeps the check no slower than the copy it avoids. */
+    size_t budget = end + 16;
+    if (s && item.count && atomic_load(&s->refs) > 1 && reaches(&item, s, &budget)) {
+        own(list, end + 1);
+        s = list->store;
+    }
     if (!s || end >= s->capacity || !atomic_compare_exchange_strong(&s->used, &end, end + 1)) {
         end = list->count;
         /* SIZE_MAX makes cmdr_realloc report the overflow. */

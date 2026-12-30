@@ -52,7 +52,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         if (!once) continue;
         args[0] = once;
         char *twice = call_text("format", 1 + (size_t)indent, args);
-        if (!twice || strcmp(once, twice)) fprintf(stderr, "json.format: '%s' then '%s'\n", once, twice);
+        if (!twice || strcmp(once, twice))
+            fprintf(stderr, "json.format: '%s' then '%s'\n", once, twice ? twice : "an error");
         REQUIRE(twice && !strcmp(once, twice));
         free(once);
         free(twice);

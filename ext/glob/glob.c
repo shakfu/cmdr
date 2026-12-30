@@ -47,9 +47,14 @@ static int match(const char *pattern, cmdr_value *list, char **error)
     int status = glob(pattern, GLOB_NOSORT, NULL, &found);
     if (status == GLOB_NOMATCH) return 0;
     if (status) return fail(pattern, status == GLOB_NOSPACE ? "out of memory" : "read failed", error);
-    for (size_t i = 0; i < found.gl_pathc; ++i)
-        if (!dot_matched(pattern, found.gl_pathv[i]))
-            cmdr_push(list, cmdr_text(found.gl_pathv[i], strlen(found.gl_pathv[i])));
+    size_t n = strlen(pattern);
+    for (size_t i = 0; i < found.gl_pathc; ++i) {
+        const char *path = found.gl_pathv[i];
+        struct stat info;
+        /* For "a.c/", glibc returns the file a.c. */
+        if (n && pattern[n - 1] == '/' && (stat(path, &info) || !S_ISDIR(info.st_mode))) continue;
+        if (!dot_matched(pattern, path)) cmdr_push(list, cmdr_text(path, strlen(path)));
+    }
     globfree(&found);
     return 0;
 }

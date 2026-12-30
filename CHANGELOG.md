@@ -179,6 +179,14 @@
   midi.note C4 | first | midi.put velocity 90
   ```
 
+### Fixed
+
+- cmdr builds on Linux again. `cmdr.c` called `clock_gettime` without `_POSIX_C_SOURCE`, so glibc did not declare it; macOS always does.
+
+- A list or dict appended to itself, as `push $xs $xs` or `dict.set $d self $d`, leaked its memory. Copies share storage, and appending in place made the storage hold a reference to itself. Such an append now copies the items first.
+
+- `glob.glob 'a.c/**'` matched the file `a.c` on Linux, where glibc's `glob` ignores a final `/` after a file. A pattern that ends in `/` matches only directories.
+
 ## [0.5.0]
 
 ### Added

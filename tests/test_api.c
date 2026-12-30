@@ -419,6 +419,18 @@ static double seconds(void)
     return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
 
+/* Whether every child was reaped. On macOS, a posix_spawnp that misses in a
+ * PATH directory leaves a child that the kernel soon removes, so wait a second. */
+static int no_children(void)
+{
+    for (int i = 0; i < 100; ++i) {
+        pid_t left = waitpid(-1, NULL, WNOHANG);
+        if (left) return left < 0 && errno == ECHILD;
+        nanosleep(&(struct timespec){0, 10 * 1000 * 1000}, NULL);
+    }
+    return 0;
+}
+
 /* An interrupt from another thread, with no signal to the waiting thread,
  * stops the program it waits for, with or without a timeout, and reaps it. */
 static void interrupt_waits(void)
@@ -433,7 +445,7 @@ static void interrupt_waits(void)
         expect_error(session, lines[i], 1, "sleep: interrupted");
         CHECK(!pthread_join(t, NULL));
         CHECK(seconds() - start < 5);
-        CHECK(waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD);
+        CHECK(no_children());
         cmdr_interrupt(0);
     }
     /* Cleared, the pipe no longer wakes a wait. */
@@ -643,7 +655,7 @@ static void over(cmdr_session *session, const char *line, const char *limit)
     CHECK(named);
     CHECK(!cmdr_last_failure(&f) && f.kind == CMDR_FAILURE_LIMIT && f.line == 1);
     CHECK(seconds() - start < 5);
-    CHECK(waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD);
+    CHECK(no_children());
     CHECK(!cmdr_interrupted());
     free(error);
     expect(session, "text ok", "ok\n"); /* The next line starts afresh. */
@@ -683,11 +695,12 @@ static void limits(void)
     over(session, "repeat 20 { () text a } | fold a { (s _) concat $s $s } | with { (m) replace $m a $m }", time);
     over(session, "text 'run sleep 30' | eval", time);
     over(session, "try { () text 'run sleep 30' | eval } caught", time);
+    /* Each pipeline of a script has the whole limit. */
+    const char *script = "run sleep 0.6\nrun sleep 0.6\ntext done\n";
+    char *error;
+    CHECK(!cmdr_session_limit(session, 1, 0));
     /* A program's own timeout, when shorter, is still a value. */
     expect(session, "list timeout 0.05 | run-with sleep 30 | nth 1", "timeout\n");
-    /* Each pipeline of a script has the whole limit. */
-    const char *script = "run sleep 0.12\nrun sleep 0.12\ntext done\n";
-    char *error;
     CHECK(!cmdr_session_source(session, script, "s", &error) && !error);
     fflush(out);
     CHECK(strstr(out_text, "done\n"));

@@ -3,6 +3,7 @@
 #include "cmdr.h"
 #include "ext_check.h"
 
+#include <errno.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -46,7 +47,8 @@ int main(void)
     expect_error(table, "proc.kill 1 BOGUS", 1, "proc.kill: unknown signal BOGUS");
     expect_error(table, "proc.kill 1 -9", 1, "unknown signal -9");
     expect_error(table, "proc.kill", 1, "usage: proc.kill PID [SIGNAL]");
-    if (geteuid()) expect_error(table, "proc.kill 1 0", 1, "proc.kill 1: Operation not permitted");
+    /* In a container, process 1 may be ours. */
+    if (kill(1, 0) && errno == EPERM) expect_error(table, "proc.kill 1 0", 1, "proc.kill 1: Operation not permitted");
     expect(table, "proc.alive 1", "1"); /* init: running, though not ours to signal. */
     puts("test_proc: ok");
     return 0;
