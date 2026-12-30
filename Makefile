@@ -11,7 +11,7 @@ CMAKE_FLAGS ?=
 PREFIX ?= $(HOME)/.cmdr
 WITH ?=
 
-.PHONY: all configure check test install check-format clean
+.PHONY: all configure check test test-linux install check-format clean
 
 all: configure
 	$(CMAKE) --build $(BUILD_DIR)
@@ -26,6 +26,10 @@ check: all
 # the cmdr in BUILD_DIR keeps its own options.
 test:
 	$(MAKE) check BUILD_DIR=build-all CMAKE_FLAGS="-DCMDR_SND=AUTO -DCMDR_MIDI=AUTO $(CMAKE_FLAGS)"
+
+# On macOS: the working tree in Linux containers, plain and with sanitizers.
+test-linux:
+	scripts/test-linux.sh
 
 # cmdr into PREFIX/bin, and the examples' packages linked into PREFIX/lib.
 install:

@@ -1749,6 +1749,15 @@ class Commands(unittest.TestCase):
             self.assertEqual((e['line'], e['column']), (5, 5))
             # A NUL line, a comment, or nothing before the '|' does not join.
             self.assertEqual(run('text a\n\0\n| upper\n')[:2], (1, 'a\n'))
+            # Nor does an open quote, which would take in the '|' line.
+            for source in ['text "a\n| upper"\n', "text 'a\n# note\n| upper'\n"]:
+                with self.subTest(source=source):
+                    code, stdout, stderr = run(source)
+                    self.assertEqual((code, stdout), (1, ''))
+                    self.assertIn('script.cmdr:1: unclosed quote', stderr)
+                    self.assertEqual(run(source, '--check')[0], 1)
+                    self.assertEqual(run(source, '--fmt')[0], 1)
+                    self.run_line(source, error='unclosed quote')
             for source, line in [('# note\n| upper\n', 2), ('| upper\n', 1), ('text a |\n| upper\n', 1)]:
                 with self.subTest(source=source):
                     code, _, stderr = run(source)
@@ -3003,10 +3012,10 @@ class Commands(unittest.TestCase):
         editor = os.environ.get('CMDR_EDITOR') == '1'
         pid, fd = pty.fork()
         if pid == 0:
+            # A real size, before cmdr starts, so linenoise need not query the cursor position.
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
             os.environ.update(HOME=str(home), TERM=term)
             os.execv(str(BINARY), [str(BINARY), *args])
-        # A real size, so linenoise need not query the cursor position.
-        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
         # linenoise enables bracketed paste once raw mode is on, which drops
         # earlier input; plain reads accept typing ahead.
         ready = b"\x1b[?2004h" if editor and term != 'dumb' else b"> "

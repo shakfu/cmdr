@@ -558,6 +558,7 @@ static void joining(void)
     CHECK(cmdr_continues("text a\n", "\n # note |\n\t| upper\n"));
     CHECK(!cmdr_continues("text a\n", "text b\n| upper\n") && !cmdr_continues("text a\n", "# | x\n"));
     CHECK(!cmdr_continues("# note\n", "| upper\n") && !cmdr_continues("\n", "| upper\n"));
+    CHECK(!cmdr_continues("text \"a\n", "| b\"\n") && !cmdr_continues("text 'a\n", "# c\n| b'\n"));
     free(pipeline);
 }
 

@@ -21,7 +21,8 @@ snd.effects | count | ge 60
 snd.effects | filter reverb | count | equals 1
 snd.effects | last | equals varispeed
 snd.usage varispeed | equals "varispeed FROM TO"
-snd.usage trim | equals "trim {position}"
+# Some sox builds write {position(+)}.
+snd.usage trim | matches '^trim [{]position([(][+][)])?[}]$'
 
 # Effects, with sox's own arguments.
 tmp a.wav | apply c.wav "rate 22050" | snd.info | filter frames | join "" | equals "frames 22050"

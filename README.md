@@ -830,3 +830,5 @@ The build needs POSIX-2008 (`getline`, `open_memstream`, `posix_spawn`, `fstatat
 - Without Python 3, configure skips `test_cmdr.py` and the `mk_ext.py` skeleton test. `-DCMDR_BUILD_TESTS=OFF` builds no tests.
 
 `make test` builds in `build-all/`, with every optional extension whose libraries are found (see [Install](#install)), and runs their tests too. `make check` tests `build/` as configured. It keeps an existing build type unless `BUILD_TYPE` is given; a new build directory gets `RelWithDebInfo`.
+
+`make test-linux` runs CI's two Linux test jobs, plain and with sanitizers, from macOS. It tests the working tree, uncommitted changes included, in [Apple's `container`](https://github.com/apple/container), and writes logs to `build-linux/`. The first run builds an image.

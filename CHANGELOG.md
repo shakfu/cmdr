@@ -187,6 +187,8 @@
 
 - `glob.glob 'a.c/**'` matched the file `a.c` on Linux, where glibc's `glob` ignores a final `/` after a file. A pattern that ends in `/` matches only directories.
 
+- An unclosed quote is an error when the next line starts with `|`, as it is before any other line. The lines joined, so the quote took in the next line: `text "a` then `| upper"` printed both as text. `cmdr --fmt` also added a blank line to such a script on each run.
+
 ## [0.5.0]
 
 ### Added

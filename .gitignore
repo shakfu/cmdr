@@ -8,6 +8,7 @@ __pycache__/
 # CMake
 /build/
 /build-all/
+/build-linux/
 
 # Prerequisites
 *.d

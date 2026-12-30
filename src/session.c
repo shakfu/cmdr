@@ -1007,6 +1007,17 @@ static int blank_or_comment(const char *line)
     return !c || c == '\n' || c == '#';
 }
 
+/* Scan pipeline, used bytes, into js. Return 1 if it ends in an open quote: a
+ * quote ends on its line, so that is an error, not a continuation. */
+static int open_quote(const char *pipeline, size_t used, join_state *js)
+{
+    unsigned char *quoted = cmdr_realloc(NULL, used + 1, 1);
+    cmdr_scan(pipeline, used, quoted, track, js);
+    int open = used && pipeline[used - 1] == '\n' && quoted[used - 1];
+    free(quoted);
+    return open;
+}
+
 int cmdr_continues(const char *pipeline, const char *rest)
 {
     if (blank_or_comment(pipeline)) return 0;
@@ -1014,7 +1025,7 @@ int cmdr_continues(const char *pipeline, const char *rest)
         rest += strcspn(rest, "\n");
         rest += *rest == '\n';
     }
-    return lead(rest) == '|';
+    return lead(rest) == '|' && !open_quote(pipeline, strlen(pipeline), &(join_state){0});
 }
 
 int cmdr_join(char **pipeline, size_t *used, const char *line, size_t n)
@@ -1033,11 +1044,7 @@ int cmdr_join(char **pipeline, size_t *used, const char *line, size_t n)
     (*pipeline)[*used += n] = '\0';
     if (!*used) return 0;
     join_state js = {{CMDR_TOKEN_COMMENT, 0, 0, 0, 0}, 0};
-    unsigned char *quoted = cmdr_realloc(NULL, *used, 1);
-    cmdr_scan(*pipeline, *used, quoted, track, &js);
-    /* A quote ends on its line: an open one is an error, not a continuation. */
-    int in_quote = (*pipeline)[*used - 1] == '\n' && quoted[*used - 1];
-    free(quoted);
+    int in_quote = open_quote(*pipeline, *used, &js);
     return js.last.kind == CMDR_TOKEN_PIPE || (js.depth && !in_quote);
 }
 
@@ -1118,7 +1125,8 @@ static int run_script(cmdr_session *session, FILE *in, const char *path, char **
         ssize_t n = getline(&line, &capacity, in);
         /* Text cannot hold NUL, and parsing would stop there silently. */
         int nul = n >= 0 && memchr(line, '\0', (size_t)n), skip = n >= 0 && !nul && blank_or_comment(line);
-        if (n < 0 ? used != 0 : complete && !skip && (nul || lead(line) != '|')) {
+        if (n < 0 ? used != 0 : complete && !skip
+                      && (nul || lead(line) != '|' || open_quote(pipeline, used, &(join_state){0}))) {
             if ((status = run_pipeline(session, pipeline, path, first, error))) break;
             used = 0;
             complete = 0;
