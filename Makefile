@@ -33,7 +33,8 @@ install:
 
 # Tracked .cmdr files must be in flat layout. The highlight fixture is not a program.
 check-format: all
-	git ls-files '*.cmdr' | grep -v '/test/highlight/' | xargs $(BUILD_DIR)/cmdr --fmt --flat --check
+	git ls-files '*.cmdr' | grep -v -e '/test/highlight/' -e '^examples/scripts/' | xargs $(BUILD_DIR)/cmdr --fmt --flat --check
+	$(BUILD_DIR)/cmdr --fmt --check examples/scripts/*.cmdr
 
 clean:
 	rm -rf $(BUILD_DIR) build-all

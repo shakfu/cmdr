@@ -91,7 +91,7 @@ module.exports = grammar({
     raw_string: _ => /'[^'\n]*'/,
 
     // Double quotes keep spaces and pipes; \n and \t are a newline and a tab,
-    // and a backslash escapes any other character.
+    // a backslash escapes \\, \", and $, and stays before any other character.
     string: $ => seq(
       '"',
       repeat(choice(

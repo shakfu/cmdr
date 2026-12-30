@@ -36,6 +36,7 @@ const cmdr cmdr_ext_{id} = {{commands, sizeof(commands) / sizeof(commands[0]), N
 """
 
 CMDR_SOURCE = """\
+# One line for help's list of modules
 # The {name} module: import {name}. It re-exports _{name}'s C commands and may
 # add definitions. Use only primitives and modules, since --user may replace
 # the prelude.

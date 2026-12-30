@@ -1,0 +1,40 @@
+#!/usr/bin/env cmdr
+# Update Homebrew, Bun, Rust, and uv's tools, and pull each git repository in
+# the DIRs. A failed step does not stop the rest; the script then ends with
+# status 1 and names each.
+import argparse
+import env
+import fs
+import io
+
+script-args | argparse.parse $(list '[dirs...]') | dict.get dirs | as given
+or $given { nonempty } $(list $(env.get HOME | path-join src)) | as dirs
+
+# A step is a list: its TITLE, the DIRECTORY to run in, and a shell COMMAND.
+
+def is-repo { (dir) path-join $dir .git | fs.exists } "Whether DIR is a git repository"
+def pull-step { (dir) list $dir $dir 'git pull' } "The step that pulls the repository in DIR"
+dirs | each { fs.dirs } | list.flatten | keep { is-repo } | each { pull-step } | as pulls
+
+list $(list Homebrew . 'brew update && brew upgrade')
+| push $(list Bun . 'bun upgrade')
+| push $(list Rust . 'rustup update')
+| as first-steps
+list $(list 'uv tools' . 'uv tool upgrade --all') | as last-steps
+
+def show-title { (step) concat "\n== " $(first $step) | io.tee } "Print the title of STEP"
+def run-step { (step)
+    list live 1 dir $(nth $step 2)
+    | run-with sh -c $(nth $step 3)
+    | first
+} "Run STEP on the terminal; return its exit status"
+def fails { (step)
+    show-title $step
+    | with { () run-step $step }
+    | not { equals 0 }
+} "Run STEP; hold if it fails"
+
+list.chain $(first-steps) $(pulls) $(last-steps) | keep { fails } | each { first } | as failed
+
+def report { (titles) concat 'Failed: ' $(join $titles ', ') | fail } "Fail, naming the steps"
+failed | if { empty } { () text "\nDone." } else { report }

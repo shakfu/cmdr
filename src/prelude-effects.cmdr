@@ -2,6 +2,6 @@
 # this file after prelude.cmdr.
 
 def cat { each { read } | concat } "Concatenate files"
-def grep { (file regex) read $file | keep { matches $regex } } "Return lines of FILE matching REGEX"
+def grep { (file regex) read $file | keep { matches $regex } } "Return the lines of FILE matching REGEX as text; use lines for a list"
 def sh { (c) run sh -c $c } "Run a shell command, returning stdout"
 def sh-in { (text c) run-in $text sh -c $c } "Run a shell command with TEXT on stdin"

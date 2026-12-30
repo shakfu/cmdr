@@ -1,3 +1,4 @@
+# Exact 64-bit integer arithmetic, and hex
 # The int module: import int. C commands come from _int; as names a
 # re-export that shadows a built-in name, which from otherwise refuses.
 from _int import add as add sub as sub mul as mul div as div mod lt as lt gt as gt le as le ge as ge hex from-hex

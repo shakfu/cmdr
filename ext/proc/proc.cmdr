@@ -1,2 +1,3 @@
+# Test and signal processes by id
 # The proc module: import proc. C commands come from _proc.
 from _proc import alive kill

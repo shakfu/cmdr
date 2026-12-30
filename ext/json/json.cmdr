@@ -1,3 +1,4 @@
+# Read JSON by path, build it, and convert it to and from dicts and lists
 # The json module: import json. C commands come from _json; as names a
 # re-export that shadows a built-in name, which from otherwise refuses.
 from _json import get text as text type keys values has valid str array object strings to-dict from-dict load as load set format as format

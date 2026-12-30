@@ -1,0 +1,108 @@
+#!/usr/bin/env cmdr
+# Delete the files and directories below a path whose names end with a
+# PATTERN, or with -e, strip the space and carriage returns that end their
+# lines. Lists the targets, then asks. Nothing inside a .git directory matches.
+import argparse
+import fnmatch
+import fs
+import io
+import re
+
+def nothing { () for $(list) { (x) $x } } "Return nothing, so nothing prints"
+
+# Options
+
+list '-h --help' '-p --path PATH=.' '-g --glob' '-n --negated' '-e --endings' '[patterns...]'
+| as spec
+script-args | argparse.parse $spec | as options
+
+def show-help { () argparse.usage $spec | io.tee | with { () exit } } "Print the usage and exit"
+options | if { dict.has help } { () show-help } else { () nothing }
+
+options | dict.get patterns | or { nonempty } $(list .pyc .DS_Store __pycache__) | as patterns
+options | if { dict.has endings } { () text Strip } else { () text Delete } | as verb
+
+# Which paths to clean
+
+def matches-glob { (path)
+    any $patterns { (p) fnmatch.match $path $p }
+    | $path
+} "PATH if it matches a pattern"
+
+def matches-end { (path)
+    any $patterns { (p) ends-with $path $p }
+    | $path
+} "PATH if it ends with a pattern"
+
+def matches-one { (path)
+    options
+    | if { dict.has glob } { () matches-glob $path } else { () matches-end $path }
+} "PATH if a pattern matches it, as a glob with -g"
+
+def wanted { (path)
+    options
+    | if { dict.has negated } { () not $path { matches-one } } else { () matches-one $path }
+} "PATH if it is to be cleaned"
+
+# A directory that does not end in .py may hold files that do.
+def files-only { (options)
+    or $options { dict.has negated } { () dict.has $options endings }
+} "OPTIONS if they take files and not directories"
+
+def right-kind { (path)
+    options
+    | if { files-only } { () fs.is-file $path } else { () $path }
+} "PATH if the options take its kind"
+
+# Cleaning
+
+def strip-lines { (path)
+    read $path
+    | lines
+    | each { re.replace '[[:space:]]+$' '' }
+    | write $path
+} "Strip the space that ends each line of PATH"
+
+# A target may be gone with its directory, or be a link to nothing.
+def delete { (path)
+    if $path { fs.is-link } { fs.remove } elif { fs.exists } { fs.remove-tree } else { () nothing }
+} "Delete PATH and what it holds"
+
+def act { (path)
+    options
+    | if { dict.has endings } { () strip-lines $path } else { () delete $path }
+} "Clean PATH"
+
+# Questions
+
+def ask { io.input | lower } "The answer to PROMPT, in lower case"
+
+def act-on { (answer path)
+    if $answer { equals y } { () act $path } elif { equals q } { () exit } else { () nothing }
+} "Clean PATH if ANSWER is y; stop if it is q"
+
+def ask-each { (path)
+    format '{} {} (y/n/q)? ' $(verb) $path
+    | ask
+    | act-on $path
+} "Ask about PATH, then act"
+
+options
+| dict.get path
+| fs.walk
+| reject /.git/
+| keep { wanted }
+| keep { right-kind }
+| as targets
+
+def stop { () io.tee 'No results.' | with { () exit } } "Say that nothing matched, and exit"
+targets | for { io.print }
+targets | if { empty } { () stop } else { () nothing }
+
+def clean-all { () targets | for { act } } "Clean every target"
+def clean-some { () targets | for { ask-each } } "Ask about each target"
+def cancel { () io.print Cancelled. } "Clean nothing"
+
+format '{} found. {} all, or choose (y/n/c)? ' $(targets | count) $(verb)
+| ask
+| if { equals y } { () clean-all } elif { equals c } { () clean-some } else { () cancel }

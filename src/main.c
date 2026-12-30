@@ -421,8 +421,24 @@ static int run(cmdr_session *session, const char *banner)
     return status;
 }
 
+static void print_usage(FILE *out)
+{
+    fputs("usage: cmdr [--user] [--trace] [--errors json] [--limit-time SECONDS]\n"
+          "            [-c PIPELINE | FILE [ARG ...]]\n"
+          "       cmdr [--user] [--errors json] --check FILE ...\n"
+          "       cmdr --fmt [--flat] [--check | -w] [FILE ...]\n"
+          "       cmdr --help | --version\n"
+          "\n"
+          "cmdr -c help lists the commands, the modules, and the syntax.\n"
+          "cmdr -c 'help NAME' describes one command or module.\n", out);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+        print_usage(stdout);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--version")) {
         printf("cmdr %s\n", CMDR_VERSION);
         return 0;
@@ -450,10 +466,7 @@ int main(int argc, char **argv)
     int command = argc > 1 && !strcmp(argv[1], "-c");
     int check = !trace && !seconds && argc > 2 && !strcmp(argv[1], "--check") && argv[2][0] != '-';
     if ((command && argc != 3) || (!command && !check && argc > 1 && argv[1][0] == '-')) {
-        fprintf(stderr, "usage: cmdr [--user] [--trace] [--errors json] [--limit-time SECONDS]\n"
-                        "            [-c PIPELINE | FILE [ARG ...]]\n"
-                        "       cmdr [--user] [--errors json] --check FILE ...\n"
-                        "       cmdr --fmt [--flat] [--check | -w] [FILE ...]\n       cmdr --version\n");
+        print_usage(stderr);
         return 2;
     }
     char *path = NULL;

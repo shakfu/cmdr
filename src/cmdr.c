@@ -534,6 +534,8 @@ static void describe(const cmdr_value *value, unsigned depth, text_buffer *b)
         } else append(b, &text[i], 1);
     }
     if (n > shown) append(b, "...", 3);
+    /* A final newline is easy to miss and makes $ or equals fail. */
+    if (n > shown && !block && text[n - 1] == '\n') append(b, "\\n", 2);
     append(b, block ? "}" : "'", (size_t)(block || quote));
 }
 
@@ -751,12 +753,14 @@ static lexeme read_lexeme(const char *s, size_t i, size_t n, char **text, unsign
         size_t at = lx.end;
         char c = s[lx.end++];
         int literal = 1; /* c is part of the word's text, not a quote mark. */
+        int kept = 0; /* An unknown escape in double quotes keeps its backslash. */
         if (c == '\\' && quote != '\'') {
             lx.plain = 0;
             if (lx.end == n || s[lx.end] == '\n') { lx.problem = "unfinished escape"; break; }
             c = s[lx.end++];
             if (quote == '"' && c == 'n') c = '\n';
             else if (quote == '"' && c == 't') c = '\t';
+            else kept = quote == '"' && !strchr("\\\"$", c);
         } else if (quote && c == quote) {
             quote = 0;
             literal = 0;
@@ -767,7 +771,8 @@ static lexeme read_lexeme(const char *s, size_t i, size_t n, char **text, unsign
         }
         if (quoted && (quote || !literal || lx.end - at == 2)) memset(quoted + at, 1, lx.end - at);
         if (text && literal) {
-            if (used + 1 >= capacity) *text = cmdr_realloc(*text, capacity = capacity * 2 + 16, 1);
+            if (used + 2 >= capacity) *text = cmdr_realloc(*text, capacity = capacity * 2 + 16, 1);
+            if (kept) (*text)[used++] = '\\';
             (*text)[used++] = c;
         }
     }
@@ -1091,11 +1096,29 @@ static int find_call(const cmdr_token *t, void *data)
     return 0;
 }
 
-/* A failed line that holds (COMMAND ...) probably meant $(COMMAND ...). */
-static void suggest_sub(const cmdr *repl, const char *line, char **error)
+typedef struct {
+    const char *text;
+    int after, found; /* The last token ends in ';'; a word follows one. */
+} separator_search;
+
+/* Find a plain word that ends in ';', with another word after it. */
+static int find_separator(const cmdr_token *t, void *data)
+{
+    separator_search *s = data;
+    if (s->after && t->kind == CMDR_TOKEN_WORD) return s->found = 1;
+    s->after = t->plain && t->end > t->start && s->text[t->end - 1] == ';';
+    return 0;
+}
+
+/* Say how to fix a failed line that holds "a; b", as in a shell, or
+ * (COMMAND ...), which probably meant $(COMMAND ...). */
+static void suggest(const cmdr *repl, const char *line, char **error)
 {
     call_search c = {repl, line, ""};
+    separator_search s = {.text = line};
     if (cmdr_interrupted()) return;
+    cmdr_scan(line, strlen(line), NULL, find_separator, &s);
+    if (s.found) extend(error, "; ';' does not end a command: put each on its own line");
     cmdr_scan(line, strlen(line), NULL, find_call, &c);
     if (!c.name[0]) return;
     char more[160];
@@ -1119,11 +1142,11 @@ static int check_counts(const cmdr *repl, const program *pg, int input, char **e
         if (check_count(command, s->count - 1 + piped, error)
             || check_bodies(command, s, 0, piped, error)) {
             failing_command(command->name, command->usage);
-            /* The count is right without the input: the block meant to take none. */
+            /* The count is right without the input: the block meant to ignore it. */
             char *ignored = NULL;
             if (!i && input && !check_count(command, s->count - 1, &ignored))
                 extend(error, "; a block without parameters passes its input to its first command: "
-                       "write { () ... } to take none, or { (x) ... } to name it");
+                       "write { () ... } to ignore it, or { (x) ... } to name it");
             free(ignored);
             return 1;
         }
@@ -1238,7 +1261,10 @@ static int compile_block(const cmdr *repl, const char *text, size_t base, scope 
      * { ... } pipes its input. */
     const variable *unused = !status && repl ? unused_name(sc, outer) : NULL;
     if (unused) {
-        status = cmdr_error(error, "parameter $%s is never used", unused->name);
+        /* _ cannot have a default. */
+        int required = (size_t)(unused - sc->names) - outer < code->required;
+        status = cmdr_error(error, "parameter $%s is never used%s", unused->name, required
+                            ? "; use it, or write _ in its place to ignore that argument" : "");
         dispose(&code->body);
     }
     /* After the unused check, whose error explains { (s) upper } better. */
@@ -1335,7 +1361,17 @@ static int compile_body(const cmdr *repl, const char *line, size_t base, scope *
     }
     const variable *unused = unused_name(sc, outer);
     if (unused) {
-        cmdr_error(error, "let: $%s is never used", unused->name);
+        const char *name = unused->name;
+        /* Only a line of its own has base 0; as cannot run in a block or $(). */
+        if (unused != &sc->names[sc->count - 1] || !pg->stages[pg->count - 1].let)
+            cmdr_error(error, "let: $%s is never used", name);
+        else if (base)
+            cmdr_error(error, "let: $%s is never used; put | after let and use $%s in a later stage",
+                       name, name);
+        else
+            cmdr_error(error, "let: $%s is never used; it lasts only to the end of its pipeline: put | "
+                       "after it to go on, or write as in place of let to keep $%s for later lines",
+                       name, name);
         goto fail;
     }
     pop_names(sc, outer);
@@ -1573,7 +1609,7 @@ int cmdr_declare(const cmdr *repl, const void *session, const char *line, char *
     int status = compile_line(repl, line, &pg, error), compiled = !status;
     if (compiled) status = declare(repl, session, &pg, error);
     finish_line(repl, line, status, 1, outer);
-    if (status) suggest_sub(repl, line, error);
+    if (status) suggest(repl, line, error);
     if (compiled) dispose(&pg);
     return status;
 }
@@ -1585,7 +1621,7 @@ int cmdr_eval(const cmdr *repl, const char *line, cmdr_value *result, char **err
     uint64_t outer_line = begin_line();
     if (compile_line(repl, line, &pg, error)) {
         finish_line(repl, line, 1, 1, outer_line);
-        suggest_sub(repl, line, error);
+        suggest(repl, line, error);
         return 1;
     }
     /* A line, such as a module's run by import from a block, binds at its own top level. */
@@ -1594,7 +1630,7 @@ int cmdr_eval(const cmdr *repl, const char *line, cmdr_value *result, char **err
     int status = evaluate(repl, &pg, NULL, 1, NULL, NULL, 0, result, error);
     block_depth = outer;
     finish_line(repl, line, status, 0, outer_line);
-    if (status) suggest_sub(repl, line, error);
+    if (status) suggest(repl, line, error);
     dispose(&pg);
     return status;
 }
@@ -1624,10 +1660,14 @@ static int arity_error(const char *name, const cmdr_code *code, size_t argc, cha
     return cmdr_error(error, "block takes %s, got %zu", want, argc);
 }
 
+/* A block { () ... } ignores what the command that takes it passes. A def of
+ * one still takes no arguments: there, they are the caller's mistake. */
+static int ignores(const cmdr_code *code) { return code->declared && !code->params; }
+
 int cmdr_block_arity(const cmdr_value *block, size_t argc, char **error)
 {
     const cmdr_code *code = block->code;
-    return argc >= min_arity(code) && argc <= max_arity(code) ? 0
+    return ignores(code) || (argc >= min_arity(code) && argc <= max_arity(code)) ? 0
         : arity_error(NULL, code, argc, error);
 }
 
@@ -1637,7 +1677,7 @@ static int call_block(const cmdr_value *block, const char *name,
 {
     *result = (cmdr_value){0};
     const cmdr_code *code = block->code;
-    if (argc < min_arity(code) || argc > max_arity(code))
+    if ((name || !ignores(code)) && (argc < min_arity(code) || argc > max_arity(code)))
         return arity_error(name, code, argc, error);
     /* Declared parameters appear only where named; only { ... } pipes its input. */
     const cmdr_value *env = block->items, *input = code->declared ? NULL : argv;

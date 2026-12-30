@@ -231,7 +231,7 @@ int cmdr_last_failure(cmdr_failure *failure);
 int cmdr_run(const cmdr_value *block, size_t argc, const cmdr_value *argv,
              cmdr_value *result, char **error);
 /* Fail unless the block accepts argc arguments: at least its parameters
- * without defaults, at most all of them. */
+ * without defaults, at most all of them. { () ... } accepts and ignores any. */
 int cmdr_block_arity(const cmdr_value *block, size_t argc, char **error);
 
 /* Write value as cmdr_render does, ending with a newline, and flush. Nothing
@@ -335,7 +335,8 @@ int cmdr_session_source(cmdr_session *session, const char *source, const char *n
  * commands must outlive the session. A host's module wins over a file. */
 void cmdr_session_add_module(cmdr_session *session, const char *name, const cmdr *commands);
 /* Make source importable as module NAME, as a file of that source would be.
- * path names it in messages; both must outlive the session. */
+ * path names it in messages; both must outlive the session. help shows its
+ * first line, if a comment, as the module's description. */
 void cmdr_session_add_source(cmdr_session *session, const char *name, const char *source,
                              const char *path);
 /* Load the standard prelude, embedded by the build: src/prelude.cmdr, then

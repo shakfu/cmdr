@@ -70,13 +70,33 @@
 
 - Embedding: `.body = CMDR_BODY(AT, COUNT)` in `cmdr_command` declares where a command takes a block and how many values it gives it, so its lines get the check below.
 
+- `run-with` takes `live 1`, which runs a program on the terminal and returns its status. `run-live` returns nothing, so no stage could follow it. An option over a value from `run-live`, which would print at the end of every line that uses it.
+
+- [examples/scripts](examples/scripts/README.md): `clean`, `rm-empty-dirs`, `list-repos`, and `update`, rewritten from Python and shell scripts in use.
+
+- `help` lists the built-in modules, each with one line, and `help fs` lists the commands of `fs`, before or after `import`. `help` named no module, so a coding agent told to learn cmdr from the program reported that it could not list directories. The line is the module source's first line, if a comment. A list of modules over a hint in each related command, which would cover only the cases foreseen.
+
+- `cmdr --help` and `-h` print the usage to stdout with status 0, and name `cmdr -c help`. They were usage errors, with status 2.
+
 ### Changed
 
+- Breaking: inside double quotes, a backslash before a character that is not an escape stays, as in Python and `shlex`: `"\.py$"` is `\.py$`. It was dropped with no error, so that regex also matched `src/q/py`, and `"\1"` as a replacement wrote `1`. The escapes are `\n`, `\t`, `\\`, `\"`, and `\$`. Keeping over an error, which would reject a regex whose meaning is clear.
+
+- A line that fails and holds `a; b` says that `;` does not end a command. In a trial, agents wrote `cmdr -c 'import json; help json'`, and the error gave only the usage of `import`. A hint over a separator, which would change every script with an unquoted `;`.
+
 - Breaking: the `lists` module is gone. Its commands are built in as `list.enumerate`, `list.zip`, `list.sort-by`, and so on: delete `import lists` and write `list.` for `lists.`. A `list` module would suggest that `list` itself needs an import. See [docs/list.md](docs/list.md).
+
+- A block `{ () ... }` ignores the input it is given, where that was an error, so `with { () ... }` runs a next step whatever the last returned. `{ (_) ... }` still works, and `_` still skips one parameter of several. A block passed by a command differs from a call: `def f { () ... }` still takes no arguments.
 
 - `help` ends with a syntax summary, and two errors say how to fix the line. A line that fails and holds `(count $x)` suggests `$(count $x)`, and a block such as `{ read f }`, whose first command has one argument too many, suggests `{ () ... }`. In a trial, a model given only `help` never used `$(...)`, which `help` did not mention, and wrote `(...)` in 10 of its 11 failed runs.
 
 - `if` with no block for COND, THEN, or `else` says what it got and shows the whole form. Text is still not accepted as a branch: `$(...)` runs before `if` does, so both branches' commands would run.
+
+- Three more errors say how to fix the line: an unused `let` that ends its pipeline suggests `|` or `as`, an unused parameter suggests `_`, and `\n` in a regex suggests `lines`. In a trial, 7 of the 15 scripts a model got wrong at first had one of these.
+
+- An error that shortens a text value shows its final newline, as `'url = https://example.com/z/a.g...\n'`. The newline is often why `$` or `equals` failed, and the cut hid it.
+
+- `help` says that `grep` returns text, that `list.group-by` gives lists of two, and that a FALLBACK block of `try` or `or` receives the error message, not the input. Models misread all three in a trial, mostly with no error. Help over making `grep` return a list, which would break scripts that use its text.
 
 - An unknown `MODULE.NAME` says to import MODULE if a module of that name exists. It is found, not run, so NAME may still be wrong.
 
@@ -95,6 +115,8 @@
 - A wrong argument count fails before any stage runs, for C commands, definitions, bindings, and `map`'s literal COMMAND. `text x | write f | take` wrote `f`, then failed. A wrong count inside a `try` block is now an error, not a fallback, as an unknown name is.
 
 - Breaking: `matches` and `re` reject regexes that macOS and glibc read differently: `\d` and other escaped letters outside the shared set, `(?`, and a repeated repetition such as `a+?`. macOS accepted them as extensions, so a script written there could match other text on Linux. Rejecting over translating, since only some have a portable form.
+
+- Breaking: a backslash before a letter or digit inside a regex's `[...]` is an error that names the class to write. POSIX brackets have no escapes, so `re.replace '[ \t]+$' ''` turned `cat t` into `ca`. Rejected over translated to a tab, so a regex means what POSIX says. Write `\\` for a backslash there.
 
 - `help` lists a host's own commands once. After `cmdr_session_prelude` it listed them twice.
 

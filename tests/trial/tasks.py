@@ -13,10 +13,10 @@ from dataclasses import dataclass
 class Task:
     name: str
     prompt: str
-    data: tuple      # Two dicts of file name to text.
+    data: tuple      # Two dicts of file name to text; a name ending in / is an empty directory.
     want: object     # files -> stdout, or (stdout, {file: text}, status); None is unchecked.
     solution: str
-    set: str = "first"  # When it was added. Help and errors are tuned on both.
+    set: str = "first"  # When it was added. Help and errors are tuned on the first two.
 
 
 def lines(*xs):
@@ -113,6 +113,67 @@ def overlay(files):
     return lines(*(f"{k}={merged[k]}" for k in sorted(merged)))
 
 
+def empty_dirs(files):
+    kept, gone = {"tree/": ""}, set()
+    for name, text in files.items():
+        parts = name.rstrip("/").split("/")
+        parents = {"/".join(parts[:i]) + "/" for i in range(1, len(parts))}
+        if name.endswith("/"):
+            gone |= parents | {name}
+        else:
+            kept.update({name: text, **dict.fromkeys(parents, "")})
+    return None, {**dict.fromkeys(gone), **kept}, 0
+
+
+def by_ending(files):
+    ends = tuple(files["endings.txt"].splitlines())
+    doomed = lambda n: any(part.endswith(ends) for part in n.split("/"))
+    above = {"/".join(n.split("/")[:i]) + "/" for n in files for i in range(1, n.count("/") + 1)}
+    return None, {**{n: None if doomed(n) else t for n, t in files.items()},
+                  **{d: None if doomed(d.rstrip("/")) else "" for d in above}}, 0
+
+
+def sizes(files):
+    found = sorted(n for n in files if n.startswith("project/") and n.endswith((".tmp", ".log")))
+    return lines(*found, f"{len(found)} files, {sum(len(files[n]) for n in found)} bytes")
+
+
+def trimmed(files):
+    trim = lambda t: "".join(l.rstrip(" \t") + "\n" for l in t.splitlines())
+    return None, {n: trim(t) if n.endswith(".py") else t for n, t in files.items()}, 0
+
+
+def repo_urls(files):
+    urls = {l.split("=", 1)[1].strip() for n, t in files.items() if n.endswith("/.git/config")
+            for l in t.splitlines() if l.strip().startswith("url =")}
+    return lines(*sorted(u for u in urls if u.endswith(".git")))
+
+
+def repo_index(files):
+    index = json.loads(files["index.json"])
+    for url in files["urls.txt"].splitlines():
+        index.setdefault(url.split("/")[-1].removesuffix(".git"), url)
+    return None, {"index.json": json.dumps(index)}, 0
+
+
+def pull_all(files):
+    out = []
+    for name in sorted({n.split("/")[1] for n in files if "/.git/" in n}):
+        busy = f"src/{name}/busy" in files
+        out += [f"project: {name}", "failed: 3" if busy else files[f"src/{name}/version"].strip()]
+    return lines(*out)
+
+
+def steps(files):
+    log = []
+    for name in files["steps.txt"].splitlines():
+        if "exit 1" in files[name]:
+            return None, {"log.txt": lines(*log), "done.txt": None}, 1
+        log.append(name)
+    return None, {"log.txt": lines(*log), "done.txt": "DONE"}, 0
+
+
+PULL = '[ -f busy ] && { echo wait >&2; exit 3; }\ncat version\n'
 SUM_CSV = lambda f: lines(num(sum(int(r["qty"]) for r in csv.DictReader(io.StringIO(f["stock.csv"])))))
 
 TASKS = [
@@ -150,7 +211,7 @@ TASKS = [
          lambda f: f.get("note.txt", "none\n"),
          "import fs\nif note.txt { fs.exists } { read } else { (_) text none }\n"),
     Task("average", "temps.txt has one number per line. Print their mean, rounded to 2 decimals.",
-         ({"temps.txt": "10\n11\n13\n"}, {"temps.txt": "1.5\n2.25\n9\n4\n5\n-3\n"}),
+         ({"temps.txt": "10\n11\n13\n"}, {"temps.txt": "1.5\n2.25\n9\n4\n5\n-2\n"}),
          lambda f: lines(num(round(sum(map(float, f["temps.txt"].split())) / len(f["temps.txt"].split()), 2))),
          "import num\nread temps.txt | mean | num.round 2\n"),
     Task("longest-line", "Print the longest line of poem.txt. No two lines are equally long.",
@@ -247,4 +308,45 @@ TASKS = [
           {"base.json": '{"z": "1", "y": "two words"}', "local.json": '{"a": "=", "z": ""}'}),
          overlay,
          "import json\ndict.merge $(read base.json | json.load) $(read local.json | json.load) | as all\ndict.keys $all | sort | each { (k) concat $k = $(dict.get $all $k) }\n", "second"),
+    # The third set is from scripts in use: cleaning a tree, updating projects, and indexing repositories.
+    Task("empty-dirs", "Delete each empty directory at any depth below the directory tree, and each one that this leaves empty. Keep tree itself. What is printed does not matter.",
+         ({"tree/a/b/": "", "tree/c/x.txt": "x\n", "tree/c/d/": ""},
+          {"tree/p/q/r/": "", "tree/p/q/s/": "", "tree/t/u/v.txt": "v\n", "tree/t/w/": ""}),
+         empty_dirs,
+         "import fs\nimport str\nfs.walk tree | keep { fs.is-dir } | str.reverse | for { (d) or { () fs.walk $d | empty | with { (_) fs.remove $d } } '' }\n", "third"),
+    Task("by-ending", "Each line of endings.txt is the end of a name, such as .pyc or __pycache__. Delete every file and directory, at any depth below the directory project, whose name ends with one of them. A directory goes with all it holds. What is printed does not matter.",
+         ({"endings.txt": ".pyc\n__pycache__\n", "project/a.py": "a\n", "project/a.pyc": "b\n", "project/__pycache__/m.txt": "c\n", "project/sub/b.pyc": "d\n", "project/sub/pyc": "e\n"},
+          {"endings.txt": ".tmp\n.d\n", "project/x.d/y.tmp": "a\n", "project/x.d/z": "b\n", "project/k/x.d.txt": "c\n", "project/k/l/m.tmp": "d\n", "project/k/l/n": "e\n"}),
+         by_ending,
+         "import fs\nread endings.txt | lines | as endings\nfs.walk project | keep { (p) any $endings { (e) ends-with $p $e } } | for { (p) or { () fs.exists $p | fs.remove-tree } '' }\n", "third"),
+    Task("sizes", "Print the path of each file, at any depth below the directory project, whose name ends in .tmp or .log, as in project/a/b.tmp, sorted. Then print their count and total size, as in: 2 files, 30 bytes.",
+         ({"project/a.log": "12345\n", "project/s/t/b.tmp": "abc\n", "project/s/c.txt": "no\n"},
+          {"project/z.tmp": "1\n", "project/b/y.log": "22\n", "project/b/a.log": "333\n", "project/log": "4\n"}),
+         sizes,
+         "import fs\nfs.walk project | keep { fs.is-file | matches '[.](tmp|log)$' } | as found\nfound\ntext $(count $found) files, $($found | map fs.size | sum) bytes\n", "third"),
+    Task("trailing", "Remove the spaces and tabs at the end of each line of every .py file at any depth below the directory src. Leave other files alone. What is printed does not matter.",
+         ({"src/a.py": "x = 1  \n  y = 2\t\n", "src/p/b.py": "ok\n\n  z \n", "src/n.txt": "keep  \n"},
+          {"src/q/r/c.py": "\tif a: \t \n\t\tb\n", "src/q/py": "k \n", "src/d.py": "d\n"}),
+         trimmed,
+         "import glob\nimport re\nglob.glob 'src/**/*.py' | for { (p) read $p | lines | each { re.replace '[[:blank:]]+$' '' } | with { (ls) join $ls \"\\n\" | concat \"\\n\" } | write $p }\n", "third"),
+    Task("repo-urls", "Some directories in the directory src are git repositories, with a file .git/config. A line in it such as url = https://example.com/a.git, which may be indented, gives a URL. Print each URL that ends in .git once, sorted. Do not run git.",
+         ({"src/a/.git/config": "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.com/z/a.git\n", "src/b/.git/config": "[remote \"origin\"]\n\turl = https://example.com/b\n", "src/c/readme": "url = no.git\n", "src/d/.git/config": "[remote \"origin\"]\n\turl = git@example.com:d.git\n"},
+          {"src/k/.git/config": "[remote \"o\"]\n\turl = https://example.com/u/k.git\n\tfetch = +refs\n[remote \"p\"]\n\turl = https://example.com/l.git\n", "src/m/.git/config": "[remote \"o\"]\nurl = https://example.com/l.git\n", "src/n.txt": "x\n"}),
+         repo_urls,
+         "import fs\nimport re\nfs.dirs src | each { path-join .git/config } | keep { fs.is-file } | each { read | lines } | list.flatten | each { trim } | keep { starts-with 'url = ' } | each { strip-prefix 'url = ' } | keep { ends-with .git } | sort | uniq\n", "third"),
+    Task("repo-index", "index.json is an object from repository names to URLs. Each line of urls.txt is a URL whose last part, without .git, is the name. Add an entry for each name that index.json lacks, keep the entries it has, and use the first URL when two have the same name. Write index.json back. What is printed does not matter.",
+         ({"index.json": '{"a": "https://old.example.com/a.git"}', "urls.txt": "https://example.com/x/a.git\nhttps://example.com/x/b.git\n"},
+          {"index.json": '{"q": "u"}', "urls.txt": "https://example.com/my.lib.git\nhttps://example.com/y/r.git\nhttps://example.com/z/r.git\n"}),
+         repo_index,
+         "import json\nread urls.txt | lines | fold $(read index.json | json.load) { (d u) dict.merge $(dict $(path-basename $u | strip-suffix .git) $u) $d } | dict.map { (_ v) json.str $v } | json.from-dict | write index.json\n", "third"),
+    Task("pull-all", "For each directory in the directory src that holds a .git directory, sorted by name, print project: NAME, then run sh ../../pull.sh with that directory as its working directory and print what it prints. If it exits with a status other than 0, print failed: STATUS instead, and go on to the next.",
+         ({"pull.sh": PULL, "src/one/.git/HEAD": "x\n", "src/one/version": "v1\n", "src/two/version": "v2\n", "src/zed/.git/HEAD": "x\n", "src/zed/version": "v3\n", "src/zed/busy": "\n"},
+          {"pull.sh": PULL, "src/c/.git/HEAD": "x\n", "src/c/version": "c9\n", "src/b/.git/HEAD": "x\n", "src/b/version": "b9\n", "src/b/busy": "\n", "src/a/version": "a9\n"}),
+         pull_all,
+         "import fs\nfs.dirs src | keep { (d) path-join $d .git | fs.is-dir } | each { (d) run-with $(list dir $d) sh ../../pull.sh | with { (r) list $(concat 'project: ' $(path-basename $d)) $(if $(first $r) { equals 0 } { (_) nth $r 2 | trim } else { (s) concat 'failed: ' $s }) } } | list.flatten\n", "third"),
+    Task("steps", "Each line of steps.txt is the name of a shell script. Run each with sh, in order. If one exits with a status other than 0, run no more, and end with a nonzero exit status. If all succeed, write DONE to done.txt. What is printed does not matter.",
+         ({"steps.txt": "brew.sh\nrust.sh\n", "brew.sh": "echo brew.sh >> log.txt\n", "rust.sh": "echo rust.sh >> log.txt\n"},
+          {"steps.txt": "c.sh\nb.sh\na.sh\n", "c.sh": "echo c.sh >> log.txt\n", "b.sh": "exit 1\n", "a.sh": "echo a.sh >> log.txt\n"}),
+         steps,
+         "read steps.txt | lines | for { (s) run sh $s | with { (_) text ok } }\ntext DONE | write done.txt\n", "third"),
 ]

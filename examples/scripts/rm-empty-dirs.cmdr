@@ -1,0 +1,27 @@
+#!/usr/bin/env cmdr
+# Delete the empty directories below DIR, and those this leaves empty. DIR
+# itself, links, and everything in a .git directory are kept.
+import argparse
+import fs
+import io
+import str
+
+script-args | argparse.parse $(list '[dir]') | as options
+or { () options | dict.get dir } . | as dir
+
+def removable { (path)
+    fs.is-dir $path
+    | not { fs.is-link }
+    | not { matches '/[.]git(/|$)' }
+} "PATH if it is a directory this script may remove"
+
+def is-empty { (dir) fs.walk $dir | empty | with { () $dir } } "DIR if it holds nothing"
+
+def remove { (dir)
+    concat 'removing ' $dir
+    | io.tee
+    | with { () fs.remove $dir }
+} "Remove DIR and say so"
+
+# Deepest first, so a parent is tested after its children are gone.
+fs.walk $dir | keep { removable } | str.reverse | for { (d) or { () is-empty $d | remove } kept }

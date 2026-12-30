@@ -78,7 +78,9 @@ List commands accept lists or newline-separated text; in text, a final newline e
 
 - Single and double quotes preserve spaces and pipes, including empty arguments (`""`).
 
-- Backslash escapes the next character outside single quotes. Inside double quotes, `\n` and `\t` are a newline and a tab. A backslash before a line break or at the end of the text is an error, `unfinished escape`. There is no line continuation by backslash.
+- Outside quotes, a backslash escapes the next character: `a\|b` is `a|b`. Inside double quotes, `\n` and `\t` are a newline and a tab, and `\\`, `\"`, and `\$` are the character alone. Before any other character the backslash stays, as in Python, so `"\.py$"` is the regex it looks like. Single quotes keep every backslash. A backslash before a line break or at the end of the text is an error, `unfinished escape`. There is no line continuation by backslash.
+
+- A line break ends a command. `;` is text, not a separator.
 
 - `$name` is a reference. Quote or escape `$` and braces for literal text; `a$x` is literal.
 
@@ -162,11 +164,11 @@ a,c
 
 `{ ... }` is a block: a pipeline passed as a value. Its syntax, command names, and references are checked with the enclosing line, before any stage runs.
 
-- `{ (a b) ... }` declares parameters, referenced as `$a` and `$b`. A block takes exactly the arguments it declares. `{ ... }` takes one input, received by pipe; `{ () ... }` takes none. A name declared twice in one list is an error, `parameter $x is declared twice`.
+- `{ (a b) ... }` declares parameters, referenced as `$a` and `$b`. A block takes exactly the arguments it declares. `{ ... }` takes one input, received by pipe; `{ () ... }` ignores what it is given, so `with { () ... }` runs a next step whatever the last returned. As a command, `def f { () ... }` takes no arguments, and giving one is an error. A name declared twice in one list is an error, `parameter $x is declared twice`.
 
 - Declared parameters appear only where named, and each must be used. Only `{ ... }` pipes its input into its first stage, so a block can start from something else: `{ (w) read app.log | contains $w }`.
 
-- `_` declares a parameter the block ignores: `list a b | each { (_) random.random }`, after `import random`. It may repeat, needs no use, and cannot be referenced or have a default. It still takes its argument, so `{ (_ x) ... }` takes two. Use it for an argument the caller passes regardless, not to silence the error about a parameter you meant to use.
+- `_` declares a parameter the block ignores, to reach one after it: `fold 0 { (_ x) $x }` returns the last item. It may repeat, needs no use, and cannot be referenced or have a default. It still takes its argument, so `{ (_ x) ... }` takes two. Use it for an argument the caller passes regardless, not to silence the error about a parameter you meant to use.
 
 - A parameter after the first may have a default: `{ (chain amount=50) ... }`. A call may omit it, and parameters after it need defaults too. A default is one word without spaces, quotes, or `)`, or `""` or `''` for empty text.
 
@@ -262,7 +264,7 @@ A block's parameter shadows a binding of the same name. `$MODULE.NAME` refers to
 - `elif` and `else` are words that count only after a THEN.
 
 ```text
-cmdr> text b | if { equals a } { (_) text A } elif { equals b } { (_) text B } else { (_) text C }
+cmdr> text b | if { equals a } { () text A } elif { equals b } { () text B } else { () text C }
 B
 cmdr> list 3 12 7 | keep { if { gt 5 } { (n) lt $n 10 } }
 7
@@ -289,7 +291,7 @@ cmdr> retry 30 every 1 { () run curl -sf http://localhost:8080/health }
 **`fail MESSAGE`** fails with MESSAGE. It is an error, so `or`, `if`, and `keep` let it through, and `try` catches it. Use `check` for a mismatch.
 
 ```text
-cmdr> script-args | if { nonempty } { first } else { (_) fail "usage: deploy.cmdr TARGET" } | as target
+cmdr> script-args | if { nonempty } { first } else { () fail "usage: deploy.cmdr TARGET" } | as target
 ```
 
 **`exit [STATUS]`** ends cmdr with STATUS, from 0 to 255, by default 0. It works anywhere, a block included, and `try` does not catch it. A piped value is its STATUS. Only the `cmdr` executable has it; a host does not.
@@ -335,7 +337,7 @@ Use `format` when the result reads as a sentence, or the template is data, as fr
 
 Text is bytes in the C locale; `length`, `take`, and `drop` count bytes. Files and program output containing NUL bytes are rejected. Numbers are decimal, such as `-1.5e3`; hex and surrounding spaces are rejected. Results print with the fewest digits that read back exactly: `div 1 3` gives `0.3333333333333333`. Exponent form starts below 0.0001 and at 1e15: `1e-05`, `1e+15`. A value that needs 16 or 17 digits stays positional below 1e16 or 1e17: `1234567890123456`.
 
-REGEX is POSIX extended, plus what glibc and macOS share: `\w`, `\W`, `\s`, `\S`, `\b`, `\B`, `\<`, `\>`, and backreferences. What they read differently is an error: other escaped letters, such as `\d`; `(?`; and a repeated repetition, such as `a+?`. Write `[0-9]` for a digit.
+REGEX is POSIX extended, plus what glibc and macOS share: `\w`, `\W`, `\s`, `\S`, `\b`, `\B`, `\<`, `\>`, and backreferences. What they read differently is an error: other escaped letters, such as `\d`; `(?`; and a repeated repetition, such as `a+?`. Write `[0-9]` for a digit. `[...]` has no escapes, so `[ \t]` would match a `t`; it is an error too. Write `[[:blank:]]` there, or `\\` for a backslash.
 
 `matches` and the `re` extension pass REGEX to the system's `regcomp`, which bounds neither memory nor time. On glibc, `((a{255}){255}){255}` took 3.5 GB, and the 18-byte `(^|$|\b|\B|\<|\>)*` did not finish in 20 s. Do not take REGEX from untrusted input; search such input as TEXT.
 
@@ -361,6 +363,8 @@ HELLO WORLD
 **`run-with OPTIONS PROGRAM [ARG ...]`** captures stderr and returns the exit status as data: `STATUS STDOUT STDERR`.
 
 - OPTIONS is a list of NAME VALUE pairs: `dir` sets the working directory, `stdin` the input, `timeout` a limit in seconds, and `group 1` runs the program in its own process group. `out PATH` and `err PATH` write stdout and stderr to PATH as the program runs, so another process can follow them; STDOUT and STDERR are still returned. `env` is a [dict](docs/dict.md) of variables to add to cmdr's own; PROGRAM is still found through cmdr's PATH. `stdin-file PATH` reads stdin from a file. `capture 0`, with `out`, leaves STDOUT empty. Both may name one file; STDOUT and STDERR are then both its merged contents. A relative PATH resolves from cmdr's working directory, not from `dir`.
+
+- `live 1` runs the program on cmdr's own stdin, stdout, and stderr, as `run-live` does, and returns STATUS with STDOUT and STDERR empty. It takes `dir`, `env`, and `timeout` with it. `run-all` does not take it. Use it to act on a failure: `list live 1 | run-with make | first | not { equals 0 }`.
 
 - Past the limit the program gets SIGTERM, then SIGKILL a second later. Its own children are signalled only with `group 1`. A program in its own group does not get Ctrl-C from the terminal, and cannot read the terminal.
 
@@ -465,7 +469,7 @@ Inside a module, `from` binds names the module exports, as in Python; `import` b
 
 - Built-in modules are found before files, so a local `random.cmdr` cannot hide the built-in `random`; Python lets a local `random.py` do that.
 
-The table summarizes each module; its README lists the commands.
+The table summarizes each module; its README lists the commands. `help` lists the built-in modules, and `help fs` lists the commands of `fs`, before or after `import`. Modules in files are not listed.
 
 | Module | Commands |
 |-|-|
@@ -609,6 +613,7 @@ Syntax highlighting for Vim, Sublime Text, VS Code, Helix, and Zed is in [editor
 | `cmdr --trace ...` | The REPL, `-c`, or FILE, printing each command to stderr as `+ COMMAND ARGS`, then `= RESULT`, with long values cut. Arguments may hold secrets. |
 | `cmdr --errors json ...` | The REPL, `-c`, FILE, or `--check`, with each error as a JSON object; see [JSON errors](#json-errors) |
 | `cmdr --limit-time SECONDS ...` | The REPL, `-c`, or FILE, failing each pipeline that runs longer than SECONDS and stopping its program. `try` does not catch it. A regex match or a blocking read is not stopped |
+| `cmdr --help` | Prints the usage, and how to get `help` |
 | `cmdr --version` | Prints the version |
 
 Options come before FILE, in any order. `--fmt` must be the first argument.

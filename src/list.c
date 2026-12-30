@@ -352,7 +352,7 @@ static const cmdr_command commands[] = {
     {.name = "list.sort-n-by", .usage = "list.sort-n-by LIST_OR_LINES BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 1),
      .docstring = "Sort items by the number the block returns for each, keeping ties in order", .run = sort_n_by_command},
     {.name = "list.group-by", .usage = "list.group-by LIST_OR_LINES BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 1),
-     .docstring = "List runs of adjacent items with equal keys, each as KEY and its items", .run = group_by_command},
+     .docstring = "List runs of adjacent items with equal keys, each a list of two: KEY, then the list of its items", .run = group_by_command},
     {.name = "list.batched", .usage = "list.batched LIST_OR_LINES N", .args = CMDR_ARGS(2, 2),
      .docstring = "Split items into lists of N, the last perhaps shorter", .run = batched_command},
     {.name = "list.accumulate", .usage = "list.accumulate LIST_OR_LINES BLOCK [ARG ...]", .args = CMDR_ARGS(2, CMDR_ANY), .body = CMDR_BODY(1, 2),

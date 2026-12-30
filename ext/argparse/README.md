@@ -25,7 +25,7 @@ import io
 
 list '-h --help' '-v --verbose' '-j --jobs N=1' '[target]' | as spec
 script-args | argparse.parse $spec | as options
-$options | if { dict.has help } { (_) argparse.usage $spec | io.tee | with { (_) exit } } else { (_) text run }
+$options | if { dict.has help } { () argparse.usage $spec | io.tee | with { () exit } } else { () text run }
 ```
 
 `--help` is an ordinary option, so the script prints the usage. An absent option is a mismatch in `dict.get` and `dict.has`, so `or` and `if` test it.

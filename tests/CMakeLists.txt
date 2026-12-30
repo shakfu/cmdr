@@ -36,7 +36,7 @@ foreach(ext IN LISTS CMDR_MISSING_EXTENSIONS)
   string(TOUPPER "${ext}" option)
   add_test(NAME missing_${ext} COMMAND cmdr -c "import ${ext}")
   set_tests_properties(missing_${ext} PROPERTIES TIMEOUT 60
-    PASS_REGULAR_EXPRESSION "import ${ext}: ext/${ext}/${ext}.cmdr:1: cmdr was built without ${ext}; configure with -DCMDR_${option}=ON")
+    PASS_REGULAR_EXPRESSION "import ${ext}: ext/${ext}/${ext}.cmdr:2: cmdr was built without ${ext}; configure with -DCMDR_${option}=ON")
 endforeach()
 # examples/agent with its dry agent, which runs no programs.
 add_test(NAME example_agent_workflows

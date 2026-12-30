@@ -24,7 +24,7 @@ from pathlib import Path
 from tasks import TASKS
 
 ROOT = Path(__file__).resolve().parents[2]
-MODULES = "csv fs hashlib json num re str time".split()
+MODULES = "csv fs glob hashlib json num re str time".split()
 SECONDS = 10  # Per pipeline; a script's whole run gets three times this.
 
 
@@ -86,14 +86,18 @@ def sandboxed(directory):
     return ["sandbox-exec", "-D", f"DIR={os.path.realpath(directory)}", "-p", policy]
 
 
-def run(binary, script, files):
-    """Run script beside files; return its status, stdout, stderr, and the files it left."""
+def run(binary, script, files, beside=False):
+    """Run script in a directory of files, and from there if beside; return its
+    status, stdout, stderr, and the files it left."""
     with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as elsewhere:
         for name, text in files.items():
             path = Path(directory) / name
+            if name.endswith("/"):
+                path.mkdir(parents=True, exist_ok=True)
+                continue
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        source = Path(elsewhere) / "script.cmdr"
+        source = Path(directory if beside else elsewhere) / "script.cmdr"
         source.write_text(script)
         command = [*sandboxed(directory), str(binary), "--errors", "json", "--limit-time", str(SECONDS), str(source)]
         env = {"PATH": "/usr/bin:/bin", "HOME": directory, "TMPDIR": directory}
@@ -104,6 +108,7 @@ def run(binary, script, files):
             return 1, "", "the script ran too long", {}
         left = {str(p.relative_to(directory)): p.read_text(errors="replace")
                 for p in Path(directory).rglob("*") if p.is_file()}
+        left.update({f"{p.relative_to(directory)}/": "" for p in Path(directory).rglob("*") if p.is_dir()})
         return r.returncode, r.stdout, r.stderr.replace(str(source), "script.cmdr"), left
 
 
@@ -130,7 +135,7 @@ def correct(task, files, outcome):
 
 def attempt(task, binary, options, system):
     """Return the task's record: each script, its error, and how it ended."""
-    shown = "\n".join(f"{name}:\n```\n{text}```\n" for name, text in task.data[0].items())
+    shown = "\n".join(f"{name}: an empty directory\n" if name.endswith("/") else f"{name}:\n```\n{text}```\n" for name, text in task.data[0].items())
     prompt = f"{task.prompt}\n\nExample files; the script must also work on others like them.\n\n{shown}"
     record = {"task": task.name, "outcome": "failed", "cost": 0, "attempts": []}
     for _ in range(options.tries):
@@ -166,7 +171,7 @@ def main():
     parser.add_argument("--agent", choices=["reference", "claude"], required=True)
     parser.add_argument("--model")
     parser.add_argument("--tasks", help="comma-separated names; default all")
-    parser.add_argument("--set", choices=["first", "second", "all"], default="all")
+    parser.add_argument("--set", choices=["first", "second", "third", "all"], default="all")
     parser.add_argument("--tries", type=int, default=4)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--call-budget", type=float, default=0.5, help="dollars; the most one call may cost")

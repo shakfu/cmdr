@@ -1,3 +1,4 @@
+# Find, split, and replace text by regex, and get its groups
 # The re module: import re. C commands come from _re; as names a re-export
 # that shadows a built-in name, which from otherwise refuses.
 from _re import find groups all as all split as split replace as replace

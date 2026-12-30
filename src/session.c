@@ -181,10 +181,75 @@ static char *overview_usage(const cmdr_command *command)
     return text;
 }
 
+/* Print a row for each: its usage, freed here, then its documentation. */
+static void print_rows(FILE *out, char **usages, const cmdr_command *const *commands, size_t count)
+{
+    int width = 0;
+    for (size_t i = 0; i < count; ++i)
+        if ((int)strlen(usages[i]) > width) width = (int)strlen(usages[i]);
+    for (size_t i = 0; i < count; ++i) {
+        const char *doc = commands[i]->docstring;
+        fprintf(out, "%-*s  %s\n", width, usages[i], doc ? doc : "");
+        free(usages[i]);
+    }
+}
+
+static const builtin_module *find_builtin(const cmdr_session *session, const char *name)
+{
+    for (size_t i = 0; i < session->nbuiltin_modules; ++i)
+        if (!strcmp(session->builtin_modules[i].name, name)) return &session->builtin_modules[i];
+    return NULL;
+}
+
+/* A module's description, its source's first line if a comment; sets its length. */
+static const char *description(const builtin_module *m, size_t *length)
+{
+    *length = 0;
+    if (!m->source || m->source[0] != '#') return "";
+    const char *start = m->source + 1;
+    start += strspn(start, " \t");
+    *length = strcspn(start, "\n");
+    return start;
+}
+
+static module *load_module(const cmdr *repl, cmdr_session *session, const char *verb,
+                           const char *name, char **error);
+
+/* help NAME for a module the host provides: its description, then a row per
+ * command. It loads the module but binds nothing. */
+static int help_module(const cmdr *repl, cmdr_session *session, const builtin_module *builtin,
+                       cmdr_value *result, char **error)
+{
+    const char *name = builtin->name;
+    module *m = load_module(repl, session, "help", name, error);
+    if (!m) return 1;
+    char *text = NULL;
+    size_t size = 0, length;
+    FILE *out = open_memstream(&text, &size);
+    if (!out) return cmdr_error(error, "help: %s", strerror(errno));
+    const char *doc = description(builtin, &length);
+    fprintf(out, "import %s\n%.*s\n\n", name, (int)length, doc);
+    char **usages = cmdr_realloc(NULL, m->count + 1, sizeof(*usages));
+    for (size_t i = 0; i < m->count; ++i) {
+        char *usage = overview_usage(m->exports[i]);
+        usages[i] = cmdr_realloc(NULL, strlen(name) + strlen(usage) + 2, 1);
+        sprintf(usages[i], "%s.%s", name, usage);
+        free(usage);
+    }
+    print_rows(out, usages, m->exports, m->count);
+    free(usages);
+    fclose(out);
+    *result = (cmdr_value){.kind = CMDR_TEXT, .text = text};
+    return 0;
+}
+
 /* help NAME: the command's full usage, then its documentation. */
-static int help_one(const cmdr *repl, const char *name, cmdr_value *result, char **error)
+static int help_one(const cmdr *repl, cmdr_session *session, const char *name, cmdr_value *result,
+                    char **error)
 {
     const cmdr_command *command = cmdr_find(repl, name);
+    const builtin_module *builtin = command ? NULL : find_builtin(session, name);
+    if (builtin) return help_module(repl, session, builtin, result, error);
     if (!command) return cmdr_error(error, "help: unknown command: %s", name);
     const char *usage = command->usage ? command->usage : command->name;
     const char *doc = command->docstring ? command->docstring : "";
@@ -200,7 +265,7 @@ static int help_command(const cmdr *repl, void *user, size_t argc, const cmdr_va
                         cmdr_value *result, char **error)
 {
     if (argc > 1) return cmdr_error(error, "usage: help [NAME]");
-    if (argc) return help_one(repl, argv[0].text, result, error);
+    if (argc) return help_one(repl, user, argv[0].text, result, error);
     /* Tables in lookup order, then definitions oldest first, which reverses
      * their lookup order. Each def or binding is a layer of one command. */
     const cmdr **groups = NULL;
@@ -211,7 +276,6 @@ static int help_command(const cmdr *repl, void *user, size_t argc, const cmdr_va
     }
     const cmdr_command **active = NULL;
     size_t count = 0;
-    int width = 0;
     for (size_t pass = 0; pass < 2; ++pass)
         for (size_t k = 0; k < ngroups; ++k) {
             const cmdr *group = groups[pass ? ngroups - 1 - k : k];
@@ -231,9 +295,6 @@ static int help_command(const cmdr *repl, void *user, size_t argc, const cmdr_va
                     continue; /* Shadowed. */
                 active = cmdr_realloc(active, count + 1, sizeof(*active));
                 active[count++] = command;
-                char *usage = overview_usage(command);
-                if ((int)strlen(usage) > width) width = (int)strlen(usage);
-                free(usage);
             }
         }
     free(groups);
@@ -241,21 +302,33 @@ static int help_command(const cmdr *repl, void *user, size_t argc, const cmdr_va
     size_t size = 0;
     FILE *out = open_memstream(&text, &size);
     if (!out) { free(active); return cmdr_error(error, "help: %s", strerror(errno)); }
-    for (size_t i = 0; i < count; ++i) {
-        char *usage = overview_usage(active[i]);
-        fprintf(out, "%-*s  %s\n", width, usage, active[i]->docstring ? active[i]->docstring : "");
-        free(usage);
+    char **usages = cmdr_realloc(NULL, count + 1, sizeof(*usages));
+    for (size_t i = 0; i < count; ++i) usages[i] = overview_usage(active[i]);
+    print_rows(out, usages, active, count);
+    free(usages);
+    /* A name that starts with _ is private to the module that wraps it. */
+    const cmdr_session *session = user;
+    int modules = 0;
+    for (size_t i = 0; i < session->nbuiltin_modules; ++i) {
+        const builtin_module *m = &session->builtin_modules[i];
+        size_t length;
+        const char *doc = description(m, &length);
+        if (*m->name == '_') continue;
+        if (!modules++) fputs("\nModules, each used after a line import NAME; help NAME lists its commands:\n", out);
+        fprintf(out, "  %-8s  %.*s\n", m->name, (int)length, doc);
     }
     fputs("\nSyntax:\n"
           "  a | b x           b's first argument is a's result, then x\n"
           "  $(count $xs)      a command's result as an argument; (count $xs) is plain text\n"
           "  \"a b\", '|'        quotes keep spaces and pipes; $x in quotes is plain text\n"
+          "  \"a\\n\"             \\n and \\t in double quotes are a newline and a tab; single quotes keep the backslash\n"
           "  concat a $x       joins text; so does format '{} of {}' $x $y\n"
           "  { (a b=1) ... }   a block taking $a and $b, whose default is 1\n"
           "  { upper }         without (...), the block's input is its first command's first argument\n"
-          "  { () read f }     a block without input; { (_) ... } ignores its input\n"
+          "  { () read f }     a block that ignores its input; { (_ x) ... } ignores one of two\n"
           "  let n             names the piped value $n, for later stages; passes nothing on\n"
           "Put | between all stages, in a block too. A line may end or start with it.\n"
+          "Put each command on its own line: ';' does not end one.\n"
           "... marks parameters with defaults; help NAME shows them.\n", out);
     fclose(out);
     free(active);
@@ -606,9 +679,7 @@ static void forget_module(cmdr_session *session, module *m)
 static module *load_module(const cmdr *repl, cmdr_session *session, const char *verb,
                            const char *name, char **error)
 {
-    const builtin_module *builtin = NULL;
-    for (size_t i = 0; i < session->nbuiltin_modules && !builtin; ++i)
-        if (!strcmp(session->builtin_modules[i].name, name)) builtin = &session->builtin_modules[i];
+    const builtin_module *builtin = find_builtin(session, name);
     char *path;
     if (builtin) {
         /* Files' paths are absolute, so these keys cannot collide with them. */
@@ -765,7 +836,7 @@ cmdr_session *cmdr_session_open(const cmdr *commands, int effects, FILE *out)
         .builtins = {
             {.name = "help", .usage = "help [NAME]", .args = CMDR_ARGS(0, 1),
              .docstring = "Show commands, or NAME's full usage and documentation",
-             .run = help_command, .text = 1},
+             .run = help_command, .user = s, .text = 1},
             {.name = "def", .usage = "def NAME BLOCK [DOC]", .args = CMDR_ARGS(2, 3),
              .docstring = "Define a command; it may shadow others", .run = def_command, .user = s},
             {.name = "script-file", .usage = "script-file", .args = CMDR_ARGS(0, 0),
@@ -781,7 +852,7 @@ cmdr_session *cmdr_session_open(const cmdr *commands, int effects, FILE *out)
              .docstring = "Bind VALUE to NAME, a command for later lines",
              .run = as_command, .user = s},
             {.name = "import", .usage = "import NAME [as ALIAS]", .args = CMDR_ARGS(1, 3),
-             .docstring = "Run module NAME once; bind its definitions as NAME.DEF",
+             .docstring = "Run module NAME once; bind its definitions as NAME.DEF. help lists the modules",
              .run = import_command, .user = s, .text = 1},
             {.name = "from", .usage = "from NAME import DEF [as ALIAS] ...", .args = CMDR_ARGS(3, CMDR_ANY),
              .docstring = "Run module NAME once; bind each DEF unqualified, if the name is new",
@@ -864,9 +935,7 @@ static void suggest_import(const cmdr_session *session, char **error)
         for (size_t i = 0; i < layer->count; ++i)
             if (!strncmp(layer->commands[i].name, name, n + 1)) return; /* Imported; NAME is wrong. */
     char *module = cmdr_strndup(name, n), *path = NULL, *ignored = NULL;
-    int found = 0;
-    for (size_t i = 0; i < session->nbuiltin_modules && !found; ++i)
-        found = !strcmp(session->builtin_modules[i].name, module);
+    int found = find_builtin(session, module) != NULL;
     if (!found && session->effects && module_name(module))
         found = (path = find_module(session->head.parent, "import", module, &ignored)) != NULL;
     if (found) {

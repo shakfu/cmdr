@@ -1,3 +1,4 @@
+# Write and play MIDI scores
 # The midi module: import midi. A score is a list of items, each the text
 # KIND START ..., with START and lengths in beats:
 #   note START LENGTH KEY VELOCITY CHANNEL    cc START CONTROLLER VALUE CHANNEL

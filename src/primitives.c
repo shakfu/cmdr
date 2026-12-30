@@ -655,9 +655,10 @@ static int collect(const process *p, const char *program, spawned *s, int wait_s
         else if (WIFSIGNALED(wait_status)) snprintf(code, sizeof(code), "%d", 128 + WTERMSIG(wait_status));
         else snprintf(code, sizeof(code), "%d", WEXITSTATUS(wait_status));
         cmdr_value stdout_text, stderr_text = {0};
-        if (p->no_stdout) stdout_text = cmdr_text("", 0);
+        if (p->no_stdout || p->live) stdout_text = cmdr_text("", 0);
         else if (slurp(s->out, program, &stdout_text, error)) goto done;
-        if (slurp(s->err, program, &stderr_text, error)) { cmdr_free(&stdout_text); goto done; }
+        if (p->live) stderr_text = cmdr_text("", 0);
+        else if (slurp(s->err, program, &stderr_text, error)) { cmdr_free(&stdout_text); goto done; }
         *result = (cmdr_value){.kind = CMDR_LIST};
         cmdr_push(result, cmdr_text(code, strlen(code)));
         cmdr_push(result, stdout_text);
@@ -753,7 +754,7 @@ static int add_args(const char *name, const cmdr_value *value, char ***args, siz
 }
 
 /* The options each command takes, as bits of parse_options's names. */
-enum { RUN_OPTIONS = 0x1ff, SPAWN_OPTIONS = 0x71 };
+enum { RUN_OPTIONS = 0x3ff, JOB_OPTIONS = 0x1ff, SPAWN_OPTIONS = 0x71, LIVE_OPTIONS = 0x24d };
 
 /* Set p from OPTIONS, a list of NAME VALUE pairs, of those in allowed; errors
  * name p->name. */
@@ -764,10 +765,10 @@ static int parse_options(const cmdr_value *options, process *p, int allowed, cha
         return cmdr_error(error, "%s: OPTIONS is a list, such as $(list timeout 5), or $(list) for none; got %s",
                           who, kind_name(options));
     if (options->count % 2) return cmdr_error(error, "%s: OPTIONS must be NAME VALUE pairs", who);
-    enum { NAMES = 9 };
+    enum { NAMES = 10 };
     int seen[NAMES] = {0};
     static const char *names[NAMES] = {"dir", "stdin", "timeout", "group", "out", "err", "env",
-                                       "stdin-file", "capture"};
+                                       "stdin-file", "capture", "live"};
     for (size_t i = 0; i < options->count; i += 2) {
         const cmdr_value *name = &options->items[i], *value = &options->items[i + 1];
         if (require_text(who, name, error)) return 1;
@@ -802,7 +803,14 @@ static int parse_options(const cmdr_value *options, process *p, int allowed, cha
         if (k == 8 && strcmp(value->text, "0") && strcmp(value->text, "1"))
             return cmdr_error(error, "%s: capture must be 0 or 1", who);
         if (k == 8) p->no_stdout = value->text[0] == '0';
+        if (k == 9 && strcmp(value->text, "0") && strcmp(value->text, "1"))
+            return cmdr_error(error, "%s: live must be 0 or 1", who);
+        if (k == 9) p->live = value->text[0] == '1';
     }
+    /* A program in its own group cannot read the terminal. */
+    for (size_t k = 0; p->live && k < NAMES; ++k)
+        if (k == 3 ? p->group : seen[k] && !(LIVE_OPTIONS & 1 << k))
+            return cmdr_error(error, "%s: live and %s exclude each other", who, names[k]);
     if (seen[1] && p->input_path) return cmdr_error(error, "%s: stdin and stdin-file exclude each other", who);
     if (p->no_stdout && !p->out) return cmdr_error(error, "%s: capture 0 needs out", who);
     return 0;
@@ -959,7 +967,7 @@ COMMAND(run_all_command)
         size_t count = 0;
         if (spec->kind != CMDR_LIST || spec->count < 2)
             status = cmdr_error(error, "run-all: job %zu is not OPTIONS PROGRAM [ARG ...]", i + 1);
-        else if (!(status = parse_options(&spec->items[0], &jobs[i].p, RUN_OPTIONS, error)))
+        else if (!(status = parse_options(&spec->items[0], &jobs[i].p, JOB_OPTIONS, error)))
             for (size_t k = 1; k < spec->count && !status; ++k)
                 status = add_args("run-all", &spec->items[k], &jobs[i].args, &count, error);
         if (!status && !count)
@@ -1068,6 +1076,15 @@ COMMAND(contains_command)
     return 0;
 }
 
+/* A bracket has no escapes, so [ \t] would match a backslash or a t. */
+static int bracket_escape(char c, char **error)
+{
+    const char *use = c == 't' ? "[:blank:]" : c == 'd' ? "0-9" : c == 'w' ? "[:alnum:]_"
+                      : strchr("snrfv", c) ? "[:space:]" : NULL;
+    if (use) return cmdr_error(error, "\\%c in [...] is not an escape; write %s there, as [%s]", c, use, use);
+    return cmdr_error(error, "\\%c in [...] is not an escape; write \\\\ for a backslash", c);
+}
+
 int cmdr_check_regex(const char *regex, char **error)
 {
     int repeated = 0, interval = 0; /* After a repetition; inside {M,N}. */
@@ -1078,13 +1095,20 @@ int cmdr_check_regex(const char *regex, char **error)
             char c = *++p;
             if (!c) return 0; /* regcomp reports it. */
             if (c == 'd') return cmdr_error(error, "\\d is not portable; use [0-9]");
+            if (c == 'n')
+                return cmdr_error(error, "\\n is not portable; split the text with lines first, "
+                                  "and match each line");
             if (c == '`' || c == '\'' || (isalnum((unsigned char)c) && !strchr("wWsSbB123456789", c)))
                 return cmdr_error(error, "\\%c is not portable", c);
         } else if (*p == '[') { /* Skip to its ']', which may come first. */
             p += p[1] == '^' ? 2 : 1;
             if (*p == ']') ++p;
             for (; *p && *p != ']'; ++p)
-                if (*p == '[' && p[1] && strchr(".:=", p[1])) { /* [:alpha:] */
+                if (*p == '\\' && p[1] == '\\') {
+                    ++p;
+                } else if (*p == '\\' && isalnum((unsigned char)p[1])) {
+                    return bracket_escape(p[1], error);
+                } else if (*p == '[' && p[1] && strchr(".:=", p[1])) { /* [:alpha:] */
                     char close[] = {p[1], ']', '\0'};
                     const char *end = strstr(p + 2, close);
                     if (end) p = end + 1;
@@ -1808,7 +1832,7 @@ static int if_shape(size_t argc, const cmdr_value *argv, size_t start, int parti
                 continue;
             char *got = k < argc ? cmdr_describe(&argv[k]) : NULL;
             cmdr_error(error, "if: expected a block for %s, got %s; write "
-                       "if VALUE { equals 0 } { (_) text yes } else { (_) text no }",
+                       "if VALUE { equals 0 } { () text yes } else { () text no }",
                        need == 1 ? "else" : k == at ? "COND" : "THEN", got ? got : "nothing");
             free(got);
             return 1;
@@ -2012,8 +2036,8 @@ static const cmdr_command pure[] = {
     VALUE("concat", "concat [VALUE ...]", 0, CMDR_ANY, "Join text and list items without a separator", concat_command),
     SHAPED("retry", "retry N [every SECONDS] BLOCK [ARG ...]", 2, CMDR_ANY, SHAPE_RETRY, "Call a block until it succeeds, at most N times", retry_command),
     BODY("repeat", "repeat N BLOCK [ARG ...]", 2, CMDR_ANY, 1, 0, "Call a block N times with ARGs; list the results", repeat_command),
-    SHAPED("try", "try [INPUT] BLOCK FALLBACK", 2, 3, SHAPE_TRY, "Return FALLBACK, or a handler block's result for the error, if the block fails", try_command),
-    SHAPED("or", "or [INPUT] BLOCK FALLBACK", 2, 3, SHAPE_TRY, "Return FALLBACK, or a handler block's result for the mismatch, if the block mismatches", or_command),
+    SHAPED("try", "try [INPUT] BLOCK FALLBACK", 2, 3, SHAPE_TRY, "Return FALLBACK if the block fails; a FALLBACK block receives the error message, not the input", try_command),
+    SHAPED("or", "or [INPUT] BLOCK FALLBACK", 2, 3, SHAPE_TRY, "Return FALLBACK if the block mismatches; a FALLBACK block receives the error message, not the input", or_command),
     SHAPED("if", "if [VALUE] COND THEN [elif COND THEN ...] [else ELSE]", 2, CMDR_ANY, SHAPE_IF,
           "Run THEN for the first COND that holds, else ELSE", if_command),
     SHAPED("check", "check [INPUT] BLOCK MESSAGE", 2, 3, SHAPE_CHECK, "Mismatch with MESSAGE if the block mismatches", check_command),
@@ -2031,7 +2055,7 @@ static const cmdr_command effects[] = {
     TEXT("run-line", "run-line PROGRAM [ARG ...]", 1, CMDR_ANY, "Run an executable that prints one line; return it without its newline", run_line_command),
     TEXT("run-live", "run-live PROGRAM [ARG ...]", 1, CMDR_ANY, "Run on cmdr's own stdin, stdout, and stderr, returning nothing", run_live_command),
     TEXT("run-in", "run-in TEXT PROGRAM [ARG ...]", 2, CMDR_ANY, "Run with TEXT on stdin, returning stdout", run_in_command),
-    VALUE("run-with", "run-with OPTIONS PROGRAM [ARG ...]", 2, CMDR_ANY, "Run a program; return the list STATUS STDOUT STDERR. OPTIONS is a list, as $(list timeout 5), or $(list) for none, of dir, env, stdin, stdin-file, timeout, group, out, err, and capture", run_with_command),
+    VALUE("run-with", "run-with OPTIONS PROGRAM [ARG ...]", 2, CMDR_ANY, "Run a program; return the list STATUS STDOUT STDERR. OPTIONS is a list, as $(list timeout 5), or $(list) for none, of dir, env, stdin, stdin-file, timeout, group, out, err, capture, and live; $(list live 1) runs it on the terminal", run_with_command),
     VALUE("run-all", "run-all JOBS N", 2, 2, "Run jobs, each OPTIONS PROGRAM [ARG ...], N at once; return each one's STATUS STDOUT STDERR", run_all_command),
     VALUE("spawn", "spawn OPTIONS PROGRAM [ARG ...]", 2, CMDR_ANY, "Start a program in its own session; return its pid without waiting. OPTIONS is a list, $(list) for none, of dir, env, out, and err", spawn_command),
 };

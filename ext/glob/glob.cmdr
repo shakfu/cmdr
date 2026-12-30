@@ -1,2 +1,3 @@
+# List the paths that match a pattern, as src/**/*.c
 # The glob module: import glob. C commands come from _glob.
 from _glob import glob

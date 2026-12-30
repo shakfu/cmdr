@@ -1,2 +1,3 @@
+# Read a line of stdin; print to stdout or stderr while a line runs
 # The io module: import io. C commands come from _io.
 from _io import input print tee eprint etee

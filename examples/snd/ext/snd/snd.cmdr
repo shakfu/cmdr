@@ -1,3 +1,4 @@
+# Process and play audio with sox
 # The snd module: import snd. A chain is a list of sox's arguments after its
 # output file: options and input files, then effects. Definitions that build a
 # chain only add words; out, play, stats, and the splits run it with _snd.run.

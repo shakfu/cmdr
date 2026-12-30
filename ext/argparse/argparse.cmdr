@@ -1,2 +1,3 @@
+# Parse a script's options and arguments into a dict
 # The argparse module: import argparse. C commands come from _argparse.
 from _argparse import parse usage

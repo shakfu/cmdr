@@ -1,3 +1,4 @@
+# A module for the tests
 # The module probe: a C command from _probe, and definitions. Its names are
 # probe.NAME, so the prelude's first and the primitive take are free here.
 from _probe import probe

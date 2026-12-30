@@ -1,0 +1,57 @@
+#!/usr/bin/env cmdr
+# Record the remote URL of each git repository in DIR, by name, in a JSON
+# file. A name already there keeps its URL.
+import argparse
+import env
+import fs
+import io
+import json
+import re
+
+# Options
+
+script-args | argparse.parse $(list '-d --db FILE' '[dir]') | as options
+or { () options | dict.get dir } $(env.get HOME | path-join src) | as dir
+or { () options | dict.get db } $(script-dir | path-join repos.json) | as db
+
+# Reading a repository
+
+def repo-name {
+    re.split '[/:]'
+    | last
+    | strip-suffix .git
+} "The name in URL: b for https://example.com/a/b.git"
+
+def urls-in { (config)
+    read $config
+    | lines
+    | each { trim }
+    | keep { matches '^url *=.*[.]git$' }
+    | each { re.replace '^url *= *' '' }
+} "The URLs in a git CONFIG that end in .git"
+
+def name-and-url { (url) list $(repo-name $url) $url } "URL as a NAME URL pair"
+
+# Finding the new ones
+
+fs.dirs $dir
+| each { path-join .git/config }
+| keep { fs.is-file }
+| each { urls-in }
+| list.flatten
+| distinct
+| as urls
+if $db { fs.exists } { read | json.load } else { () dict } | as known
+
+def is-new { (pair)
+    not $known { dict.has $(first $pair) }
+    | $pair
+} "PAIR if its name is not recorded"
+
+urls | each { name-and-url } | keep { is-new } | dict.from-items | as new
+
+# Saving
+
+dict.keys $new | for { (name) concat 'storing: ' $name | io.print }
+dict.merge $known $new | dict.map { (_ url) json.str $url } | json.from-dict | as index
+for $(list $index) { fs.write-atomic $db }

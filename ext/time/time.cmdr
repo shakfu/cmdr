@@ -1,3 +1,4 @@
+# The current time, formatting and parsing times, and sleep
 # The time module: import time. C commands come from _time.
 from _time import now local utc parse parse-utc sleep
 def today { () local %Y-%m-%d } "Return today's local date as YYYY-MM-DD"
